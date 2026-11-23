@@ -11,10 +11,9 @@
  */
 
 import { EnvironmentProviders, makeEnvironmentProviders, VERSION } from '@angular/core';
-import { addEnv, FetchClient } from '@okta/spa-platform';
+import { addEnv } from '@okta/spa-platform';
 import {
   CLIENT_JS_CONFIG,
-  CLIENT_JS_FETCH_CLIENT,
   CLIENT_JS_ORCHESTRATOR,
   CLIENT_JS_SIGN_OUT_FLOW,
   ClientJsAuthConfig,
@@ -38,12 +37,12 @@ function registerUserAgent(): void {
 
 /**
  * Registers a consumer-constructed {@link ClientJsAuthConfig.orchestrator} (and, optionally, a
- * {@link ClientJsAuthConfig.fetchClient} and {@link ClientJsAuthConfig.signOutFlow}) in Angular's
- * injector graph, so that `tokenGuard`, `loginCallbackGuard`, `oktaFetch`, and `signOut` can
- * `inject()` them without either instance being threaded through as a function argument. The
- * orchestrator is still constructed by the consumer (this library has no opinion on
- * `AuthorizationCodeFlow` options) - this only wires the already-built instances into DI, the same
- * role `provideOktaAuth` plays for an already-constructed `OktaAuth` instance.
+ * {@link ClientJsAuthConfig.signOutFlow}) in Angular's injector graph, so that `tokenGuard`,
+ * `loginCallbackGuard` and `signOut` can `inject()` it without the instance
+ * being threaded through as a function argument. The orchestrator is still constructed by the
+ * consumer (this library has no opinion on `AuthorizationCodeFlow` options) - this only wires the
+ * already-built instances into DI, the same role `provideOktaAuth` plays for an already-constructed
+ * `OktaAuth` instance.
  *
  * @example
  * providers: [provideClientJsAuth({ orchestrator })]
@@ -60,7 +59,6 @@ export function provideClientJsAuth(config: ClientJsAuthConfig): EnvironmentProv
   return makeEnvironmentProviders([
     { provide: CLIENT_JS_CONFIG, useValue: config },
     { provide: CLIENT_JS_ORCHESTRATOR, useValue: orchestrator },
-    { provide: CLIENT_JS_FETCH_CLIENT, useValue: config.fetchClient ?? new FetchClient(orchestrator) },
     { provide: CLIENT_JS_SIGN_OUT_FLOW, useValue: config.signOutFlow },
   ]);
 }
