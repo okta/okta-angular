@@ -36,9 +36,9 @@ function registerUserAgent(): void {
 /**
  * Registers a consumer-constructed {@link ClientJsAuthConfig.orchestrator} (and, optionally, a
  * {@link ClientJsAuthConfig.signOutFlow}) in Angular's injector graph, so that `tokenGuard`,
- * `loginCallbackGuard` and `signOut` can `inject()` them. The orchestrator is still constructed by
- * the consumer; this only wires the already-built instances into DI, the same role
- * `provideOktaAuth` plays for an already-constructed `OktaAuth`.
+ * `loginCallbackGuard`, `oktaAuthInterceptor` and `signOut` can `inject()` them. The orchestrator is
+ * still constructed by the consumer; this only wires the already-built instances into DI, the same
+ * role `provideOktaAuth` plays for an already-constructed `OktaAuth`.
  *
  * @example
  * providers: [provideClientJsAuth({ orchestrator })]
