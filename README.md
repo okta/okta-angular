@@ -544,7 +544,7 @@ export const routes: Routes = [
 ];
 ```
 
-The orchestrator you register is the one every export here resolves through DI, so a `TestBed` that overrides `CLIENT_JS_ORCHESTRATOR` substitutes it for all of them at once — the guards and `signOut`.
+The orchestrator you register is the one every export here resolves through DI, so a `TestBed` that overrides `CLIENT_JS_ORCHESTRATOR` substitutes it for all of them at once — the guards, the interceptor and `signOut`.
 
 The callback route needs no component of its own — `loginCallbackGuard` redirects before anything renders. Give it an empty `children: []` (or any placeholder component you like) to satisfy the router's requirement that a route do *something*.
 
@@ -641,9 +641,62 @@ export class HeaderComponent {
 }
 ```
 
-#### Making authenticated requests
+#### Making authenticated requests, with `oktaAuthInterceptor`
 
-Build a `FetchClient` from the orchestrator you registered. `FetchClient` does considerably more than attach an `Authorization` header — it replays a DPoP nonce challenge, retries once on a 401, handles ACR step-up challenges, and backs off on a 429 — so prefer it over reading a token and setting the header yourself:
+Register `oktaAuthInterceptor` and use Angular's `HttpClient` as you normally would. It hands each matching request to a `FetchClient` and gives client-js Angular's own `next` as its transport, so the full client-js pipeline — DPoP nonce replay, the 401 retry, ACR step-up challenges, 429 backoff — still runs, while Angular keeps doing body parsing, error mapping, XSSI stripping and XSRF protection:
+
+```typescript
+import { provideHttpClient, withInterceptors } from '@angular/common/http';
+import { oktaAuthInterceptor, provideOktaHttpAuth } from '@okta/okta-angular/client-js';
+
+bootstrapApplication(AppComponent, {
+  providers: [
+    provideClientJsAuth({ /* ... */ }),
+    provideOktaHttpAuth({
+      // Required, and there is no default: only requests you name here are authorized.
+      authorizeRequest: (req) => req.url.startsWith('/api/'),
+    }),
+    // Register it last, so your own interceptors run before auth and never observe the token.
+    provideHttpClient(withInterceptors([loggingInterceptor, oktaAuthInterceptor])),
+  ],
+});
+```
+
+`authorizeRequest` is required by design. An interceptor runs on *every* request `HttpClient` makes, including template and i18n asset fetches, and attaching a credential to a third-party URL would leak it — so the interceptor is off unless a request matches. Registering the interceptor and forgetting `provideOktaHttpAuth` leaves every request unauthenticated; the interceptor logs a dev-mode warning rather than failing requests that were never meant to be authorized.
+
+Override the predicate per request with the `OKTA_AUTHORIZE_REQUEST` context token, and pass per-request authorization params (extra scopes, an ACR value) with `OKTA_AUTH_PARAMS`:
+
+```typescript
+import { HttpContext } from '@angular/common/http';
+import { OKTA_AUTHORIZE_REQUEST, OKTA_AUTH_PARAMS } from '@okta/okta-angular/client-js';
+
+// Authorize a request the predicate would have skipped.
+http.get('/other/thing', { context: new HttpContext().set(OKTA_AUTHORIZE_REQUEST, true) });
+
+// Skip one it would have matched.
+http.get('/api/public', { context: new HttpContext().set(OKTA_AUTHORIZE_REQUEST, false) });
+
+// Ask for a step-up token for this request only.
+http.post('/api/transfer', body, {
+  context: new HttpContext().set(OKTA_AUTH_PARAMS, { acrValues: 'urn:okta:loa:2fa:any' }),
+});
+```
+
+As with route `params`, `OKTA_AUTH_PARAMS` is a request — the server may issue a token that ignores it. Unlike `tokenGuard`, the interceptor does not inspect the result: the resource server is the thing that has to enforce it, and it will answer `401`/`403` with a `WWW-Authenticate` challenge that client-js's own ACR step-up handling picks up.
+
+Three behaviours are worth knowing before you rely on them:
+
+- **Retries are invisible above the interceptor.** Because client-js's retries happen inside it, an interceptor registered *before* it sees one logical request; one registered *after* it sees each attempt. An interceptor counting 401s will under-report.
+- **`reportProgress` works, and a retry restarts the bar.** Progress events are forwarded as they arrive, so a progress UI updates during the request. If client-js retries, the caller sees progress run from zero a second time — the upload genuinely happens twice. Only the successful attempt's response is delivered.
+- **Failures from client-js itself** — no credential available, a nonce challenge with no nonce — surface as an `HttpErrorResponse` with `status: 0` and the original error on `.error`. A handler branching on `status === 401` will not catch them.
+
+**XSRF protection is preserved, and registration order cannot break it.** `provideHttpClient()` installs its own `xsrfInterceptorFn` — which reads the `XSRF-TOKEN` cookie and sets `X-XSRF-TOKEN` on same-origin mutating requests — ahead of anything passed to `withInterceptors`, so it always runs before `oktaAuthInterceptor` regardless of where you register yours. XSSI prefix stripping happens in the HTTP backend, below every interceptor, so it is likewise unconditional. This matters for a resource server that accepts a bearer token *and* has a cookie session: a request sent outside Angular's pipeline would carry the cookies without the XSRF header.
+
+`oktaAuthInterceptor` is a plain `HttpInterceptorFn` rather than an `HttpClient` feature (there is no `withOktaAuth()`) because `HttpFeatureKind` is a closed enum with no extension point — and registering it in `withInterceptors` keeps its position in the chain visible, which matters given the notes above.
+
+##### Sending a request without `HttpClient`
+
+If you need a request outside Angular's HTTP pipeline — say with DPoP, which `FetchClient` leaves off by default — build a client from the orchestrator you registered. This is also the seam to substitute in tests: override `CLIENT_JS_ORCHESTRATOR`, not a fetch client.
 
 ```typescript
 import { FetchClient } from '@okta/spa-platform';
@@ -653,9 +706,7 @@ const client = new FetchClient(inject(CLIENT_JS_ORCHESTRATOR), { dpop: true });
 const res = await client.fetch('/api/messages');
 ```
 
-Resolving the orchestrator through DI rather than closing over the instance you constructed is what keeps a `TestBed` override of `CLIENT_JS_ORCHESTRATOR` effective — and it is what guarantees the credential the guards write is the one your requests read back.
-
-Note that a request made this way sits outside Angular's HTTP pipeline: it is invisible to `HttpTestingController`, cannot back an `httpResource()`, and runs none of your app's interceptors.
+Note that such a request is invisible to `HttpTestingController`, cannot back an `httpResource()`, and runs none of your app's interceptors — which is why `oktaAuthInterceptor` is the recommended path.
 
 ## Testing
 
@@ -695,7 +746,9 @@ export default {
 }
 ```
 
-Add the same two `moduleNameMapper` entries for `@okta/oauth2-flows` and `@okta/spa-platform` if your specs import from them. If you would rather not run the real SDK in a unit test at all, map a package to a stub module instead — `provideClientJsAuth` only needs an object shaped like the orchestrator, and overriding `CLIENT_JS_ORCHESTRATOR` in `TestBed` replaces it for the guards and `signOut` in one go.
+Add the same two `moduleNameMapper` entries for `@okta/oauth2-flows` and `@okta/spa-platform` if your specs import from them. If you would rather not run the real SDK in a unit test at all, map a package to a stub module instead — `provideClientJsAuth` only needs an object shaped like the orchestrator, and overriding `CLIENT_JS_ORCHESTRATOR` in `TestBed` replaces it for the guards, the interceptor and `signOut` in one go.
+
+Tests of code behind `oktaAuthInterceptor` need none of this: `HttpTestingController` works normally, because the interceptor keeps the request inside Angular's own pipeline.
 
 ## Contributing
 
