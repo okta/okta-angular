@@ -11,7 +11,9 @@
  */
 
 export { provideClientJsAuth } from './provide-client-js-auth';
+export { provideOktaHttpAuth } from './provide-okta-http-auth';
 export { tokenGuard, loginCallbackGuard } from './client-js.guard';
+export { oktaAuthInterceptor } from './client-js.interceptor';
 export { signOut } from './client-js.sign-out';
 export type { SignOutOptions } from './client-js.sign-out';
 export {
@@ -25,3 +27,5 @@ export type {
   UnsatisfiedParam,
   UnsatisfiedParams,
 } from './models/client-js.config';
+export { OKTA_AUTHORIZE_REQUEST, OKTA_AUTH_PARAMS, OKTA_HTTP_AUTH_CONFIG } from './models/client-js.http';
+export type { OktaHttpAuthConfig } from './models/client-js.http';
