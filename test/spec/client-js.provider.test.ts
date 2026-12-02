@@ -1,6 +1,6 @@
 import { EnvironmentProviders, VERSION } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import type { AuthorizationCodeFlowOrchestrator, SessionLogoutFlow } from '@okta/spa-platform';
+import type { AuthorizationCodeFlowOrchestrator, SessionLogoutFlow } from '@okta/spa-platform/flows';
 // Resolves to test/mocks/spa-platform.ts via `moduleNameMapper` - the real package is ESM-only.
 import { addEnv } from '@okta/spa-platform';
 

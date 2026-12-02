@@ -10,7 +10,7 @@ import {
   RouterStateSnapshot,
   UrlSegment,
 } from '@angular/router';
-import type { AuthorizationCodeFlowOrchestrator } from '@okta/spa-platform';
+import type { AuthorizationCodeFlowOrchestrator } from '@okta/spa-platform/flows';
 import type { Token } from '@okta/auth-foundation';
 
 import { tokenGuard, loginCallbackGuard } from '../../lib/client-js/src/client-js.guard';
@@ -86,13 +86,14 @@ describe('tokenGuard', () => {
     expect(getToken).toHaveBeenCalledWith(params);
   });
 
-  it('calls orchestrator.getToken() with undefined when no route data params are set', async () => {
+  it('calls orchestrator.getToken() with no params when none are set on route data', async () => {
     const getToken = jest.fn().mockResolvedValue({ accessToken: 'abc' });
     const orchestrator = { getToken } as unknown as AuthorizationCodeFlowOrchestrator;
     setup(orchestrator);
 
+    // `originalUri` is absent too: `fakeRouteArgs` has no `state.url` and no navigation is running
     await TestBed.runInInjectionContext(() => tokenGuard(...fakeRouteArgs()));
-    expect(getToken).toHaveBeenCalledWith(undefined);
+    expect(getToken).toHaveBeenCalledWith({});
   });
 
   // In `canMatch` position the first argument is a `Route`, whose `data` is optional - the guard's
@@ -108,7 +109,7 @@ describe('tokenGuard', () => {
     const res = await TestBed.runInInjectionContext(() => tokenGuard(route, segments));
 
     expect(res).toBe(true);
-    expect(getToken).toHaveBeenCalledWith(undefined);
+    expect(getToken).toHaveBeenCalledWith({});
   });
 
   it('reads route data params in canMatch position', async () => {
@@ -142,20 +143,14 @@ describe('tokenGuard', () => {
   // being left while guards run, so the SDK's own `getOriginalUri` would record it and send the user
   // back there after sign-in.
   describe('originalUri', () => {
-    function orchestratorWithOptions() {
-      const getOriginalUri = jest.fn().mockReturnValue('/stale-browser-url');
-      const flow = { id: 'shared' };
-      const orchestrator = {
-        flow,
-        options: { avoidPrompting: false, emitBeforeRedirect: false, getOriginalUri },
-        // Reports what `requestToken()` would have recorded, read the same way the SDK reads it:
-        // off `this.options` at call time.
-        getToken: jest.fn(function (this: { options: { getOriginalUri: () => string } }) {
-          return Promise.resolve({ accessToken: 'abc', recorded: this.options.getOriginalUri() });
-        }),
-      };
+    function orchestratorDouble() {
+      const orchestrator = { getToken: jest.fn().mockResolvedValue({ accessToken: 'abc' }) };
       return orchestrator as unknown as AuthorizationCodeFlowOrchestrator & typeof orchestrator;
     }
+
+    /** The `originalUri` the guard passed to `getToken`, per call. */
+    const recordedUris = (orchestrator: { getToken: jest.Mock }) =>
+      orchestrator.getToken.mock.calls.map(([params]) => params?.originalUri);
 
     /**
      * Runs a real navigation into a nested route guarded by `tokenGuard` in `canMatch` position, and
@@ -182,26 +177,24 @@ describe('tokenGuard', () => {
 
       await TestBed.inject(Router).navigateByUrl(url);
 
-      const { recorded } = await (orchestrator.getToken.mock.results[0].value as Promise<{
-        recorded: string;
-      }>);
-      return recorded;
+      return recordedUris(orchestrator)[0];
     }
 
     it('reports the route being navigated to, not the URL in the address bar', async () => {
-      const orchestrator = orchestratorWithOptions();
+      const orchestrator = orchestratorDouble();
       setup(orchestrator);
 
       const [route, state] = fakeRouteArgs();
       (state as { url: string }).url = '/protected';
       await TestBed.runInInjectionContext(() => tokenGuard(route, state));
 
-      const call = orchestrator.getToken.mock.results[0].value as Promise<{ recorded: string }>;
-      await expect(call).resolves.toMatchObject({ recorded: '/protected' });
+      expect(recordedUris(orchestrator)).toEqual(['/protected']);
     });
 
-    it('leaves the real orchestrator untouched, so concurrent calls keep their own route', async () => {
-      const orchestrator = orchestratorWithOptions();
+    // A per-call parameter rather than orchestrator-wide state, so interleaved navigations on
+    // different routes cannot overwrite each other's return URL.
+    it('keeps concurrent calls on their own route', async () => {
+      const orchestrator = orchestratorDouble();
       setup(orchestrator);
 
       const [routeA, stateA] = fakeRouteArgs();
@@ -214,13 +207,7 @@ describe('tokenGuard', () => {
 
       await Promise.all([a, b]);
 
-      const [first, second] = orchestrator.getToken.mock.results.map(
-        (r) => r.value as Promise<{ recorded: string }>
-      );
-      await expect(first).resolves.toMatchObject({ recorded: '/a' });
-      await expect(second).resolves.toMatchObject({ recorded: '/b' });
-      // The shared instance - and so the credential storage every other consumer reads - is intact.
-      expect(orchestrator.options.getOriginalUri).not.toHaveBeenCalled();
+      expect(recordedUris(orchestrator)).toEqual(['/a', '/b']);
     });
 
     // `canMatch` is handed only the segments its parents have not consumed - `['deep', 'child']`
@@ -228,7 +215,7 @@ describe('tokenGuard', () => {
     // Driven through a real nested navigation on purpose: an implementation reading only the guard's
     // own arguments would pass on a flat route and lose the parent prefix on this one.
     it('records the full target URL in canMatch position, including the parent prefix', async () => {
-      const orchestrator = orchestratorWithOptions();
+      const orchestrator = orchestratorDouble();
       const recorded = await navigateThroughCanMatch(orchestrator, '/parent/deep/child?a=1#frag');
 
       expect(recorded).toBe('/parent/deep/child?a=1#frag');
@@ -236,14 +223,16 @@ describe('tokenGuard', () => {
 
     // Not reachable through the router, but a `canMatch` guard is an exported function a consumer
     // can call directly, and `getCurrentNavigation()` is `null` outside a navigation.
-    it('falls back to the SDK default when there is no navigation in progress', async () => {
-      const orchestrator = orchestratorWithOptions();
+    // Reachable because a `canMatch` guard is an exported function a consumer can call directly.
+    // Omitting `originalUri` is what lets the SDK apply its own `getOriginalUri` default.
+    it('omits originalUri when there is no navigation in progress', async () => {
+      const orchestrator = orchestratorDouble();
       setup(orchestrator);
 
       await TestBed.runInInjectionContext(() => tokenGuard({ path: 'admin' }, []));
 
-      const call = orchestrator.getToken.mock.results[0].value as Promise<{ recorded: string }>;
-      await expect(call).resolves.toMatchObject({ recorded: '/stale-browser-url' });
+      expect(recordedUris(orchestrator)).toEqual([undefined]);
+      expect(orchestrator.getToken).toHaveBeenCalledWith({});
     });
   });
 

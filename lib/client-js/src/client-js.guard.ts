@@ -24,7 +24,6 @@ import {
   RouterStateSnapshot,
   UrlSegment,
 } from '@angular/router';
-import type { AuthorizationCodeFlowOrchestrator } from '@okta/spa-platform';
 import { CLIENT_JS_CONFIG, CLIENT_JS_ORCHESTRATOR, ClientJsRouteData } from './models/client-js.config';
 import { satisfiesParams } from './satisfies-params';
 import { toRelativeUri } from './to-relative-uri';
@@ -69,7 +68,8 @@ export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async
   // union makes the `?.` a type requirement rather than a convention.
   const params = (route.data as ClientJsRouteData | undefined)?.clientJs?.params;
 
-  const token = await withOriginalUri(orchestrator, state, router).getToken(params);
+  const originalUri = targetUrl(state, router);
+  const token = await orchestrator.getToken({ ...params, ...(originalUri && { originalUri }) });
 
   if (!token) {
     return false;
@@ -104,58 +104,22 @@ export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async
 };
 
 /**
- * Returns a view of `orchestrator` whose `getOriginalUri` reports the route being navigated to,
- * rather than the URL currently in the address bar.
+ * The route being navigated to, for the SDK's `getToken({ originalUri })`. `undefined` leaves the
+ * SDK's own default in place.
  *
- * Under the router's default `urlUpdateStrategy: 'deferred'` the browser URL is not committed until
- * after guards resolve, so the SDK's default `getOriginalUri` - `toRelativeUrl(window.location.href)`,
- * read inside `requestToken()` - records the page the user is *leaving*. A link click from `/` to
- * `/protected` would send the user back to `/` after sign-in.
+ * Needed because the router does not commit the browser URL until after guards resolve under the
+ * default `urlUpdateStrategy: 'deferred'`, so the SDK default - the current `window.location` -
+ * would record the page the user is *leaving*, sending a link click from `/` to `/protected` back
+ * to `/` after sign-in.
  *
- * `Object.create` rather than mutating `orchestrator.options`: a per-call view keeps concurrent
- * `getToken()` calls on separate routes from overwriting each other's URL, and the prototype chain
- * leaves `flow`, `emitter` and credential storage shared with the real instance - so the credential
- * this writes is the one every other consumer reads. It depends on `getOriginalUri` being read off
- * `this.options` at call time (true as of `@okta/spa-platform` 0.6.0 - re-check on a version bump).
- *
- * In `canMatch` position there is no `RouterStateSnapshot`, so the URL comes from
- * `Router.getCurrentNavigation()` instead - see {@link targetUrl}. Same per-call wrapper either way.
- */
-function withOriginalUri(
-  orchestrator: AuthorizationCodeFlowOrchestrator,
-  state: RouterStateSnapshot | UrlSegment[],
-  router: Router
-): AuthorizationCodeFlowOrchestrator {
-  const url = targetUrl(state, router);
-
-  if (url === undefined) {
-    return orchestrator;
-  }
-
-  return Object.create(orchestrator, {
-    options: { value: { ...orchestrator.options, getOriginalUri: () => url } },
-  }) as AuthorizationCodeFlowOrchestrator;
-}
-
-/**
- * The full URL being navigated to, or `undefined` when it can't be determined.
- *
- * On the `canActivate`/`canActivateChild` path it is `RouterStateSnapshot.url`, passed in as a
- * parameter.
- *
- * `canMatch` gets neither: its second argument is only the segments *not yet consumed* by parent
- * routes (`['deep', 'child']` for `/parent/deep/child`), and the `currentSnapshot` third argument
- * Angular 21 added carries this route's consumed segments plus query params and fragment - so
- * neither can reconstruct the parent prefix. `Router.getCurrentNavigation().extractedUrl` can, and
- * is verified to equal `RouterStateSnapshot.url` for the same navigation, so both paths record the
- * same string.
- *
- * That is an **ambient read**, which the `canActivate` path deliberately avoids - the whole reason
- * this wraps per call rather than mutating `orchestrator.options` is to keep concurrent
- * `getToken()` calls off shared state. The asymmetry is acceptable only because a `canMatch` guard
- * is invoked by the router *during* a navigation, so the global is the navigation that is asking;
- * the value is read once, here, and captured in the closure rather than re-read at `getToken()`
- * time. Outside a navigation it is `null`, and the SDK's own default applies.
+ * In `canMatch` position there is no `RouterStateSnapshot`: the second argument is only the segments
+ * *not yet consumed* by parent routes (`['deep', 'child']` for `/parent/deep/child`), and the
+ * `currentSnapshot` third argument Angular 21 added carries this route's consumed segments plus
+ * query params and fragment - so neither can reconstruct the parent prefix.
+ * `Router.getCurrentNavigation().extractedUrl` can, and equals `RouterStateSnapshot.url` for the
+ * same navigation. It is an ambient read, acceptable only because a `canMatch` guard is invoked by
+ * the router *during* the navigation that is asking; outside one it is `null` and the SDK default
+ * applies.
  */
 function targetUrl(state: RouterStateSnapshot | UrlSegment[], router: Router): string | undefined {
   if (!Array.isArray(state)) {

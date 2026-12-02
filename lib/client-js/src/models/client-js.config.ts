@@ -12,7 +12,7 @@
 
 import { InjectionToken } from '@angular/core';
 import type { GuardResult } from '@angular/router';
-import type { AuthorizationCodeFlowOrchestrator, SessionLogoutFlow } from '@okta/spa-platform';
+import type { AuthorizationCodeFlowOrchestrator, SessionLogoutFlow } from '@okta/spa-platform/flows';
 import type { Token, TokenOrchestrator } from '@okta/auth-foundation';
 
 export interface ClientJsAuthConfig {

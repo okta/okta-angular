@@ -493,7 +493,7 @@ Construct your flow and orchestrator once, and register them with `provideClient
 ```typescript
 // app.config.ts
 import { ApplicationConfig } from '@angular/core';
-import { AuthorizationCodeFlow, AuthorizationCodeFlowOrchestrator } from '@okta/spa-platform';
+import { AuthorizationCodeFlow, AuthorizationCodeFlowOrchestrator } from '@okta/spa-platform/flows';
 import { provideClientJsAuth } from '@okta/okta-angular/client-js';
 
 const flow = new AuthorizationCodeFlow({
@@ -552,7 +552,7 @@ The callback route needs no component of its own — `loginCallbackGuard` redire
 
 `tokenGuard` is typed `CanActivateFn & CanActivateChildFn & CanMatchFn`, so it works in all three positions. Note that `canMatch` is not a drop-in swap for `canActivate` in behaviour: a rejected `canMatch` makes the router skip the route and keep matching (falling through to a later route or a wildcard), whereas a rejected `canActivate` aborts the navigation. Since `getToken()` redirects to sign-in rather than resolving falsy in the common case, the difference rarely shows up — but pick the hook for the routing semantics you want, not because the two are interchangeable.
 
-In all three positions the guard records the route being navigated to as the post-sign-in return URL, so a link click into a protected route returns the user to that route rather than to the one they left. This matters because the router does not commit the browser URL until after guards resolve (`urlUpdateStrategy: 'deferred'`, the default), so reading `window.location` during a guard — which is what the SDK does by default — would record the page being navigated *away from*. You do not need `urlUpdateStrategy: 'eager'` to get the right behaviour.
+In all three positions the guard passes the route being navigated to as `getToken({ originalUri })`, so a link click into a protected route returns the user to that route rather than to the one they left. This matters because the router does not commit the browser URL until after guards resolve (`urlUpdateStrategy: 'deferred'`, the default), so the SDK's own default — the current `window.location` — would record the page being navigated *away from*. You do not need `urlUpdateStrategy: 'eager'` to get the right behaviour.
 
 If your orchestrator is configured `avoidPrompting: true`, the guard **rejects** rather than returning `false` — the SDK's silent check throws when it fails, so a blocked navigation arrives as a router `NavigationError`. Register `withNavigationErrorHandler()` (or handle `Router.events`/a global `ErrorHandler`) or the user is left on the page they started from with nothing to show for it:
 
@@ -616,7 +616,7 @@ provideClientJsAuth({
 `signOut()` clears the stored credential and performs RP-initiated logout at Okta. It needs a `SessionLogoutFlow`, which you pass as `signOutFlow`:
 
 ```typescript
-import { SessionLogoutFlow } from '@okta/spa-platform';
+import { SessionLogoutFlow } from '@okta/spa-platform/flows';
 
 provideClientJsAuth({
   orchestrator,
