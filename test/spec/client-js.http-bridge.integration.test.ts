@@ -50,16 +50,21 @@ function bearerToken(): Token {
 }
 
 /**
- * The smallest real `TokenOrchestrator` - the abstract base, with `getToken` implemented. Its
- * `authorize()` (the method `FetchClient` actually calls) is inherited, so the token-to-header path
- * under test is the SDK's own.
+ * The smallest real `TokenOrchestrator` - the abstract base, with its two abstract methods
+ * implemented. `authorize()` (the method `FetchClient` actually calls) is inherited, so the
+ * token-to-header path under test is the SDK's own.
+ *
+ * `invalidateToken` is a no-op but has to exist: `prepare401Retry` calls it before retrying, so
+ * omitting it turns the 401 retry into a throw.
  */
 function orchestrator(token: Token | null = bearerToken()) {
   const getToken = jest.fn().mockResolvedValue(token);
+  const invalidateToken = jest.fn().mockResolvedValue(undefined);
   class Spec extends TokenOrchestrator {
     getToken = getToken;
+    invalidateToken = invalidateToken;
   }
-  return { instance: new Spec(), getToken };
+  return { instance: new Spec(), getToken, invalidateToken };
 }
 
 /**
