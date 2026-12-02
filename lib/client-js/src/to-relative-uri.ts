@@ -16,20 +16,22 @@
  * `resumeFlow()` resolves to `Record<string, any>` - the `meta` object recorded when the flow
  * started - so `originalUri` is untyped external input. Anything that isn't a string, or that
  * points off-origin (or doesn't parse), collapses to the fallback rather than being turned into a
- * nonsense in-app route.
+ * nonsense in-app route. That origin check is the point of this function: `Location.normalize()`
+ * strips a `<base href>` prefix but validates nothing, so it is not a substitute.
+ *
+ * `origin` is a parameter rather than read off the global because this is a pure function, not an
+ * injection context - callers pass `inject(DOCUMENT).location.origin`.
  *
  * @internal
  */
-export function toRelativeUri(uri: unknown, fallback = '/'): string {
+export function toRelativeUri(uri: unknown, origin: string, fallback = '/'): string {
   if (typeof uri !== 'string' || uri === '') {
     return fallback;
   }
 
   try {
-    const url = new URL(uri, window.location.origin);
-    return url.origin === window.location.origin
-      ? `${url.pathname}${url.search}${url.hash}`
-      : fallback;
+    const url = new URL(uri, origin);
+    return url.origin === origin ? `${url.pathname}${url.search}${url.hash}` : fallback;
   } catch {
     return fallback;
   }
