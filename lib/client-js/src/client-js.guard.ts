@@ -31,30 +31,20 @@ import { toRelativeUri } from './to-relative-uri';
 /**
  * Functional guard for canActivate/canActivateChild/canMatch.
  *
- * `orchestrator.getToken()` already resolves a matching credential, refreshes it if needed, or
- * performs a full re-authentication redirect if not - if a redirect occurs, the returned promise
- * never resolves because the page navigates away, same as the existing `okta-auth-js`-based
- * guards in this library.
+ * `orchestrator.getToken()` resolves a matching credential, refreshes it if needed, or performs a
+ * full re-authentication redirect. If it redirects, the returned promise never resolves because the
+ * page navigates away. With `avoidPrompting: true` it rejects instead, surfacing as a router
+ * `NavigationError`.
  *
- * Two cases do *not* redirect. In the default-off `avoidPrompting: true` case `getToken()`
- * **rejects** - `AuthorizationCodeFlow.PerformSilently` throws when the silent check fails - so the
- * guard rejects too and the navigation surfaces as a router `NavigationError`; handle it with
- * `withNavigationErrorHandler()` or a global `ErrorHandler`. And when the token that came back
- * doesn't satisfy the route's `params`, the guard returns `false` (or whatever
- * {@link ClientJsAuthConfig.onUnsatisfiedParams} returns) - see below.
- *
- * Per-route authorize params can be set via route data, mirroring how the `okta-auth-js` guards
- * read `route.data['okta']['acrValues']`:
+ * Per-route authorize params can be set via route data:
  *
  * @example
  * { path: 'admin', canActivate: [tokenGuard], data: { clientJs: { params: { scopes: ['openid', 'admin'] } } } }
  *
- * Those params are a *request*, and the SDK's credential selection filters only on `scopes` - so a
- * route declaring `acrValues` would otherwise be entered on a stored single-factor token, the
- * declaration silently inert. The guard reconciles that one before allowing the route. `scopes` are
- * left to the SDK, which matches them against stored credentials itself; `maxAge` is not verified
- * (that means picking a clock-skew policy, which belongs to the app). None of this is a substitute
- * for verifying scopes and claims on the resource server.
+ * Only `acrValues` is verified against the returned token; see {@link satisfiesParams}. A token that
+ * doesn't satisfy the route's params returns `false`, or whatever
+ * {@link ClientJsAuthConfig.onUnsatisfiedParams} returns. This is not a substitute for verifying
+ * scopes and claims on the resource server.
  */
 export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async (
   route: ActivatedRouteSnapshot | Route,
@@ -64,8 +54,7 @@ export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async
   const orchestrator = inject(CLIENT_JS_ORCHESTRATOR);
   const router = inject(Router);
   const { onUnsatisfiedParams } = inject(CLIENT_JS_CONFIG, { optional: true }) ?? {};
-  // `data` is optional on `Route` (the `canMatch` shape) but not on `ActivatedRouteSnapshot`, so the
-  // union makes the `?.` a type requirement rather than a convention.
+  // `data` is optional on `Route`, the `canMatch` shape
   const params = (route.data as ClientJsRouteData | undefined)?.clientJs?.params;
 
   const originalUri = targetUrl(state, router);
@@ -75,8 +64,6 @@ export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async
     return false;
   }
 
-  // No params means nothing was asked for, so there is nothing to reconcile - the unguarded case
-  // has to keep behaving exactly as it did before this check existed.
   if (!params) {
     return true;
   }
@@ -87,19 +74,11 @@ export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async
     return true;
   }
 
-  // PROVISIONAL - pending sign-off. What to do about an unhonored request is an open design
-  // question: `getToken()` has already succeeded, so there is no redirect left to fall through to,
-  // and the alternatives (re-request with params forced, or drop the credential and re-enter
-  // `getToken()`) can loop against a server that legitimately refuses the ask. This hands the
-  // decision to the app and blocks by default. Everything deciding *whether* the params were
-  // honored lives in `satisfiesParams`; everything deciding *what to do about it* is the rest of
-  // this function, so swapping the strategy stays cheap.
   if (!onUnsatisfiedParams) {
     return false;
   }
 
-  // `inject()` is only live until the first `await`, which `getToken()` already crossed - so the
-  // hook is run through an `Injector` captured in the guard's own synchronous prelude.
+  // `inject()` is dead past the first `await`, so the hook runs through the captured injector
   return runInInjectionContext(injector, () => onUnsatisfiedParams({ token, params, unsatisfied }));
 };
 
@@ -107,19 +86,12 @@ export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async
  * The route being navigated to, for the SDK's `getToken({ originalUri })`. `undefined` leaves the
  * SDK's own default in place.
  *
- * Needed because the router does not commit the browser URL until after guards resolve under the
- * default `urlUpdateStrategy: 'deferred'`, so the SDK default - the current `window.location` -
- * would record the page the user is *leaving*, sending a link click from `/` to `/protected` back
- * to `/` after sign-in.
+ * Under the default `urlUpdateStrategy: 'deferred'` the browser URL isn't committed until guards
+ * resolve, so the SDK default - the current `window.location` - would record the page being left.
  *
- * In `canMatch` position there is no `RouterStateSnapshot`: the second argument is only the segments
- * *not yet consumed* by parent routes (`['deep', 'child']` for `/parent/deep/child`), and the
- * `currentSnapshot` third argument Angular 21 added carries this route's consumed segments plus
- * query params and fragment - so neither can reconstruct the parent prefix.
- * `Router.getCurrentNavigation().extractedUrl` can, and equals `RouterStateSnapshot.url` for the
- * same navigation. It is an ambient read, acceptable only because a `canMatch` guard is invoked by
- * the router *during* the navigation that is asking; outside one it is `null` and the SDK default
- * applies.
+ * In `canMatch` position there is no `RouterStateSnapshot`: the second argument holds only the
+ * segments not yet consumed by parent routes, so it can't reconstruct the full URL.
+ * `Router.getCurrentNavigation().extractedUrl` can, and is `null` outside a navigation.
  */
 function targetUrl(state: RouterStateSnapshot | UrlSegment[], router: Router): string | undefined {
   if (!Array.isArray(state)) {
@@ -130,27 +102,20 @@ function targetUrl(state: RouterStateSnapshot | UrlSegment[], router: Router): s
 }
 
 /**
- * Functional guard for canActivate - the guard-based replacement for `OktaCallbackComponent` for
- * this SDK. Runs on the OAuth redirect-callback route; no rendered component is needed.
+ * Functional guard for canActivate - the guard-based replacement for `OktaCallbackComponent`. Runs
+ * on the OAuth redirect-callback route; no rendered component is needed.
  *
- * `orchestrator.resumeFlow()` completes the authorization code exchange and stores the resulting
- * credential itself - this guard does no storage of its own, it just redirects once that's done.
- * It's called with no argument so it resolves the code/state query params from the real browser
- * URL (`window.location.href`), rather than from Angular's router-internal, relative
- * `RouterStateSnapshot.url`.
+ * `orchestrator.resumeFlow()` completes the authorization code exchange and stores the credential
+ * itself. It's called with no argument so it reads the code/state query params from the real
+ * browser URL rather than Angular's relative `RouterStateSnapshot.url`.
  *
- * The `context` returned by `orchestrator.resumeFlow()` is whatever `meta` object was passed to
- * `flow.start()` (or the orchestrator's `login_prompt_required` listener) when the flow began -
- * `originalUri` is a convention, not a guarantee, so consumers who pass their own `meta` shape
- * should write their own guard that reads `context` themselves instead of using this one. Because
- * it's external input it goes through the same same-origin reduction the `okta-auth-js` path
- * applies via `toRelativeUrl`; anything off-origin or non-string falls back to `/`.
+ * The returned `context` is whatever `meta` object was passed to `flow.start()`, so `originalUri` is
+ * a convention rather than a guarantee. It is external input, and anything off-origin or non-string
+ * falls back to `/`.
  *
- * `resumeFlow()` throws on an OAuth error response from the authorization server or a `state`
- * mismatch, which is the single most likely thing to fail on this route. Pass
- * {@link ClientJsAuthConfig.onLoginCallbackError} to `provideClientJsAuth` to turn that into a
- * redirect to your own error route; without it the error is rethrown and surfaces as a router
- * `NavigationError`.
+ * `resumeFlow()` throws on an OAuth error response or a `state` mismatch. Pass
+ * {@link ClientJsAuthConfig.onLoginCallbackError} to redirect to your own error route; without it
+ * the error surfaces as a router `NavigationError`.
  */
 export const loginCallbackGuard: CanActivateFn = async (): Promise<GuardResult> => {
   const injector = inject(Injector);
@@ -166,8 +131,6 @@ export const loginCallbackGuard: CanActivateFn = async (): Promise<GuardResult> 
     if (!onLoginCallbackError) {
       throw error;
     }
-    // As above: past the `await`, `inject()` is dead, so the captured injector is what makes the
-    // documented "`inject()` works in here" contract true.
     return runInInjectionContext(injector, () => onLoginCallbackError(error));
   }
 

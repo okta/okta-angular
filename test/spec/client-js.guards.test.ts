@@ -91,14 +91,10 @@ describe('tokenGuard', () => {
     const orchestrator = { getToken } as unknown as AuthorizationCodeFlowOrchestrator;
     setup(orchestrator);
 
-    // `originalUri` is absent too: `fakeRouteArgs` has no `state.url` and no navigation is running
     await TestBed.runInInjectionContext(() => tokenGuard(...fakeRouteArgs()));
     expect(getToken).toHaveBeenCalledWith({});
   });
 
-  // In `canMatch` position the first argument is a `Route`, whose `data` is optional - the guard's
-  // union parameter type is what makes the `?.` on `route.data` a requirement rather than a habit,
-  // and what lets this call type-check without a cast.
   it('works in canMatch position, where the first argument is a Route with no data', async () => {
     const getToken = jest.fn().mockResolvedValue({ accessToken: 'abc' });
     const orchestrator = { getToken } as unknown as AuthorizationCodeFlowOrchestrator;
@@ -124,8 +120,6 @@ describe('tokenGuard', () => {
     expect(getToken).toHaveBeenCalledWith(params);
   });
 
-  // `canActivateChild` has the same signature as `canActivate`, so this is covered by the type -
-  // but the doc comment claims all three slots, and a claim with no test is an assertion.
   it('works in canActivateChild position', async () => {
     const params = { scopes: ['openid', 'admin'] };
     const getToken = jest.fn().mockResolvedValue(tokenDouble({ scope: 'openid admin' }));
@@ -139,9 +133,8 @@ describe('tokenGuard', () => {
     expect(getToken).toHaveBeenCalledWith(params);
   });
 
-  // Under the router's default `urlUpdateStrategy: 'deferred'` the address bar still shows the page
-  // being left while guards run, so the SDK's own `getOriginalUri` would record it and send the user
-  // back there after sign-in.
+  // Under the default `urlUpdateStrategy: 'deferred'` the address bar still shows the page being
+  // left while guards run, so the SDK's own `getOriginalUri` would record the wrong route.
   describe('originalUri', () => {
     function orchestratorDouble() {
       const orchestrator = { getToken: jest.fn().mockResolvedValue({ accessToken: 'abc' }) };
@@ -191,8 +184,6 @@ describe('tokenGuard', () => {
       expect(recordedUris(orchestrator)).toEqual(['/protected']);
     });
 
-    // A per-call parameter rather than orchestrator-wide state, so interleaved navigations on
-    // different routes cannot overwrite each other's return URL.
     it('keeps concurrent calls on their own route', async () => {
       const orchestrator = orchestratorDouble();
       setup(orchestrator);
@@ -210,10 +201,9 @@ describe('tokenGuard', () => {
       expect(recordedUris(orchestrator)).toEqual(['/a', '/b']);
     });
 
-    // `canMatch` is handed only the segments its parents have not consumed - `['deep', 'child']`
-    // here, missing `parent` - so the full URL has to come from `Router.getCurrentNavigation()`.
-    // Driven through a real nested navigation on purpose: an implementation reading only the guard's
-    // own arguments would pass on a flat route and lose the parent prefix on this one.
+    // `canMatch` sees only the segments its parents have not consumed, so the full URL has to come
+    // from `Router.getCurrentNavigation()`. Driven through a real nested navigation: an
+    // implementation reading only the guard's arguments would pass on a flat route and fail here.
     it('records the full target URL in canMatch position, including the parent prefix', async () => {
       const orchestrator = orchestratorDouble();
       const recorded = await navigateThroughCanMatch(orchestrator, '/parent/deep/child?a=1#frag');
@@ -221,10 +211,8 @@ describe('tokenGuard', () => {
       expect(recorded).toBe('/parent/deep/child?a=1#frag');
     });
 
-    // Not reachable through the router, but a `canMatch` guard is an exported function a consumer
-    // can call directly, and `getCurrentNavigation()` is `null` outside a navigation.
-    // Reachable because a `canMatch` guard is an exported function a consumer can call directly.
-    // Omitting `originalUri` is what lets the SDK apply its own `getOriginalUri` default.
+    // Reachable because a `canMatch` guard is an exported function a consumer can call directly,
+    // where `getCurrentNavigation()` is `null`. Omitting `originalUri` applies the SDK's default.
     it('omits originalUri when there is no navigation in progress', async () => {
       const orchestrator = orchestratorDouble();
       setup(orchestrator);
@@ -348,9 +336,8 @@ describe('tokenGuard', () => {
         expect(res).toBe(false);
       });
 
-      // `getToken()` is awaited before the hook runs, and `inject()` is dead past the first await -
-      // so the guard has to carry an `Injector` across it for this to work. Uses the real `inject()`
-      // rather than `TestBed.inject()`, which would pass regardless.
+      // `inject()` is dead past the first `await`, so the guard has to carry an `Injector` across
+      // it. Uses the real `inject()` rather than `TestBed.inject()`, which would pass regardless.
       it('awaits an async hook and runs it in an injection context', async () => {
         setupWithToken(tokenDouble({ scope: 'openid', acr: 'urn:okta:loa:1fa' }), {
           onUnsatisfiedParams: async () => new RedirectCommand(inject(Router).parseUrl('/step-up')),
@@ -434,7 +421,6 @@ describe('loginCallbackGuard', () => {
   it('reduces an absolute same-origin originalUri to a relative path', async () => {
     setupWithOrchestrator({
       resumeFlow: jest.fn().mockResolvedValue({
-        // Same-origin per the injected `DOCUMENT`, not per the ambient jsdom URL.
         originalUri: `${ORIGIN}/protected?a=1#frag`,
       }),
     } as unknown as AuthorizationCodeFlowOrchestrator);
@@ -486,9 +472,8 @@ describe('loginCallbackGuard', () => {
     expect(res).toBe(false);
   });
 
-  // `resumeFlow()` is awaited before the hook runs, so the guard has to carry an `Injector` across
-  // that await for the documented "`inject()` works in here" contract to hold. `TestBed.inject()`
-  // would pass either way, so this uses the real `inject()`.
+  // As above: the guard has to carry an `Injector` across the `await`, and `TestBed.inject()` would
+  // pass either way.
   it('awaits an async onLoginCallbackError and runs it in the guard injection context', async () => {
     setupWithOrchestrator(
       {

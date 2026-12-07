@@ -38,8 +38,6 @@ describe('provideClientJsAuth', () => {
     expect(TestBed.inject(CLIENT_JS_CONFIG)).toBe(config);
   });
 
-  // The single DI seam the entry point hangs off: an override has to reach every consumer, or the
-  // credential one of them writes is not the one another reads back.
   it('lets a TestBed override of CLIENT_JS_ORCHESTRATOR win', () => {
     const substitute = orchestratorDouble();
     TestBed.resetTestingModule();
@@ -75,8 +73,7 @@ describe('provideClientJsAuth', () => {
       expect(registered).toContain(`Angular/${VERSION.full}`);
     });
 
-    // The strings feed a module-level list behind `X-Okta-User-Agent-Extended`; re-registering them
-    // on a second call (a second app on the page, or a second spec) would repeat them per request.
+    // Re-registering on a second call would repeat the strings in every request.
     it('registers nothing further on subsequent calls', () => {
       provideClientJsAuth({ orchestrator: orchestratorDouble() });
       const callsAfterFirst = addEnvMock.mock.calls.length;

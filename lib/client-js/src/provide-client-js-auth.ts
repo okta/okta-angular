@@ -20,10 +20,8 @@ import {
 } from './models/client-js.config';
 import packageInfo from './package-info';
 
-// `addEnv` appends to a module-level list that builds the `X-Okta-User-Agent-Extended` header, so
-// registering the same strings again on a second `provideClientJsAuth()` call - a second Angular
-// app on the page, or a test suite - would repeat them in every request. This is the client-js
-// equivalent of `oktaAuth._oktaUserAgent.addEnvironment()` on the okta-auth-js path.
+// `addEnv` appends to a module-level list behind `X-Okta-User-Agent-Extended`, so a second
+// `provideClientJsAuth()` call would repeat the same strings in every request.
 let userAgentRegistered = false;
 
 function registerUserAgent(): void {
@@ -38,11 +36,9 @@ function registerUserAgent(): void {
 /**
  * Registers a consumer-constructed {@link ClientJsAuthConfig.orchestrator} (and, optionally, a
  * {@link ClientJsAuthConfig.signOutFlow}) in Angular's injector graph, so that `tokenGuard`,
- * `loginCallbackGuard` and `signOut` can `inject()` it without the instance
- * being threaded through as a function argument. The orchestrator is still constructed by the
- * consumer (this library has no opinion on `AuthorizationCodeFlow` options) - this only wires the
- * already-built instances into DI, the same role `provideOktaAuth` plays for an already-constructed
- * `OktaAuth` instance.
+ * `loginCallbackGuard` and `signOut` can `inject()` them. The orchestrator is still constructed by
+ * the consumer; this only wires the already-built instances into DI, the same role
+ * `provideOktaAuth` plays for an already-constructed `OktaAuth`.
  *
  * @example
  * providers: [provideClientJsAuth({ orchestrator })]

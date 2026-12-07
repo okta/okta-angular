@@ -1,8 +1,6 @@
 import { toRelativeUri } from '../../lib/client-js/src/to-relative-uri';
 
 describe('toRelativeUri', () => {
-  // A fixed origin rather than the ambient one: `origin` is a parameter now, and callers pass
-  // `inject(DOCUMENT).location.origin`, so the function has no opinion about where it runs.
   const origin = 'https://app.example.com';
 
   it('passes a relative path through', () => {
@@ -21,8 +19,8 @@ describe('toRelativeUri', () => {
     expect(toRelativeUri('https://evil.example.com/protected', origin)).toBe('/');
   });
 
-  // `//evil.example.com/x` is protocol-relative: it resolves against the current *protocol*, not the
-  // current host, so a naive "starts with /" check would let it through.
+  // Protocol-relative: resolves against the current protocol, not host, so a naive "starts with /"
+  // check would let it through.
   it('falls back for a protocol-relative URL', () => {
     expect(toRelativeUri('//evil.example.com/protected', origin)).toBe('/');
   });

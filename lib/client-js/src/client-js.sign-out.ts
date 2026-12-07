@@ -27,16 +27,15 @@ export interface SignOutOptions {
  * Clears the stored credential and performs RP-initiated logout at Okta.
  *
  * Call it from an injection context: a field initializer, a constructor, a `useFactory`, or a
- * function Angular itself invokes (a guard, resolver or interceptor). A **click handler is not
- * one** - what matters is not where the code sits but who calls it - so wiring sign-out to a button
- * means capturing an `Injector` and going through `runInInjectionContext`, as below.
+ * function Angular invokes itself (a guard, resolver or interceptor). A click handler is **not**
+ * one, so wiring sign-out to a button means capturing an `Injector` and going through
+ * `runInInjectionContext`, as below.
  *
- * Requires a {@link ClientJsAuthConfig.signOutFlow} on `provideClientJsAuth`; without one it
- * throws, because there's no way to build the logout URL.
+ * Requires a {@link ClientJsAuthConfig.signOutFlow} on `provideClientJsAuth`; without one it throws,
+ * because there's no way to build the logout URL.
  *
- * The order matters and is easy to get wrong by hand: the raw `id_token` has to be read *before*
- * the credential is dropped, since `SessionLogoutFlow.start()` needs it to build the
- * `end_session_endpoint` request.
+ * The raw `id_token` has to be read *before* the credential is dropped, since
+ * `SessionLogoutFlow.start()` needs it to build the `end_session_endpoint` request.
  *
  * @example
  * export class HeaderComponent {
@@ -47,17 +46,13 @@ export interface SignOutOptions {
  * }
  */
 export async function signOut({ revokeTokens = true }: SignOutOptions = {}): Promise<void> {
-  // Turns the bare NG0203 a misuse would otherwise raise - which names no function and points into
-  // the injector's internals - into one that names `signOut`. Because this function is `async` the
-  // assertion *rejects the returned promise* rather than throwing synchronously, so an un-awaited
-  // call surfaces as an unhandled rejection; consistent with every other way `signOut` fails.
+  // Names `signOut` in the NG0203 a misuse raises. Being `async`, this rejects the returned promise
+  // rather than throwing synchronously.
   assertInInjectionContext(signOut);
 
   const orchestrator = inject(CLIENT_JS_ORCHESTRATOR);
   const signOutFlow = inject(CLIENT_JS_SIGN_OUT_FLOW, { optional: true });
-  // Injected rather than reached for on `window`, so it can be substituted in a test - which is the
-  // only thing the deleted `navigate()` helper was ever for. `document.location.assign()` does the
-  // same cross-origin, full-page navigation; `Location`/`Router` cannot leave the origin.
+  // Injected so it can be substituted in a test. `Location`/`Router` cannot leave the origin.
   const location = inject(DOCUMENT).location;
 
   if (!signOutFlow) {

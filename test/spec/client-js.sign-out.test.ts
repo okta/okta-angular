@@ -28,8 +28,7 @@ function setup(
       ? { token: { idToken: noIdToken ? undefined : { rawValue: 'raw.id.token' } }, revoke, remove }
       : null
   );
-  // The real `window.location` is non-configurable and cannot be spied on. `DOCUMENT` is what makes
-  // the one cross-origin navigation in this entry point substitutable without mocking a module.
+  // The real `window.location` is non-configurable and cannot be spied on; `DOCUMENT` can.
   const assign = jest.fn();
 
   TestBed.resetTestingModule();
@@ -62,8 +61,7 @@ describe('signOut', () => {
     expect(assign).toHaveBeenCalledWith(new URL('https://okta.example.com/oauth2/v1/logout'));
   });
 
-  // Without this the misuse it is most likely to hit - a click handler - raises a bare NG0203 that
-  // names no function at all.
+  // Without the assertion, a click handler raises a bare NG0203 naming no function.
   it('rejects with an error naming signOut when called outside an injection context', async () => {
     setup();
 
@@ -77,12 +75,11 @@ describe('signOut', () => {
 
     expect(remove).toHaveBeenCalled();
     expect(revoke).not.toHaveBeenCalled();
-    // Local-only removal still performs RP-initiated logout - the Okta session is separate state.
+    // Local-only removal still performs RP-initiated logout; the Okta session is separate state.
     expect(start).toHaveBeenCalledWith('raw.id.token');
   });
 
-  // The raw id_token has to be read off the credential *before* it is cleared, or there is nothing
-  // left to build the `end_session_endpoint` request with.
+  // Read *before* the credential is cleared, or there is nothing to build the logout request with.
   it('reads the id_token before clearing the credential', async () => {
     const order: string[] = [];
     const { revoke, start } = setup();

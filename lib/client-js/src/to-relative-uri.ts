@@ -13,14 +13,12 @@
 /**
  * Reduces a flow-context `originalUri` to something `Router.parseUrl()` can be handed.
  *
- * `resumeFlow()` resolves to `Record<string, any>` - the `meta` object recorded when the flow
- * started - so `originalUri` is untyped external input. Anything that isn't a string, or that
- * points off-origin (or doesn't parse), collapses to the fallback rather than being turned into a
- * nonsense in-app route. That origin check is the point of this function: `Location.normalize()`
- * strips a `<base href>` prefix but validates nothing, so it is not a substitute.
+ * `originalUri` is untyped external input, so anything that isn't a string, points off-origin, or
+ * doesn't parse collapses to the fallback. That origin check is the point of this function;
+ * `Location.normalize()` strips a `<base href>` prefix but validates nothing.
  *
- * `origin` is a parameter rather than read off the global because this is a pure function, not an
- * injection context - callers pass `inject(DOCUMENT).location.origin`.
+ * `origin` is a parameter because this is a pure function, not an injection context - callers pass
+ * `inject(DOCUMENT).location.origin`.
  *
  * @internal
  */
