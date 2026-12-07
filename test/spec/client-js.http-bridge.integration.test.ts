@@ -10,20 +10,13 @@
  * See the License for the specific language governing permissions and limitations under the License.
  */
 
-// Drives the bridge with the **real** `@okta/auth-foundation` `FetchClient`, not the
-// `test/mocks/spa-platform.ts` stub.
+// Drives the bridge with the **real** `@okta/auth-foundation` `FetchClient` rather than the
+// `test/mocks/spa-platform.ts` stub, so a change in the SDK's retry machinery breaks a test here
+// rather than passing silently against a beta dependency.
 //
-// Everything else in the client-js suite talks to that stub, which deliberately does not reproduce
-// client-js's pipeline - DPoP nonce replay, the 401/429 retries, ACR step-up. That keeps those specs
-// about *our* code, but it also means a change in the SDK's retry machinery could break the bridge
-// with no compile error and no failing test, against a `0.6.0` beta dependency. This spec is the one
-// that would notice.
-//
-// `@okta/auth-foundation` is reachable from a spec because `jest.config.cjs` maps it at the file
-// path (its `exports` map declares only an `import` condition, which jest's CJS resolver cannot
-// satisfy) and extends the preset's `transformIgnorePatterns` to transform it. `@okta/spa-platform`
-// is still stubbed: its `FetchClient` subclass adds only a persistent DPoP nonce cache, and its
-// orchestrator reaches for `window.location` on construction.
+// `@okta/auth-foundation` is reachable from a spec because `jest.config.cjs` maps it to its ESM
+// path and transforms it. `@okta/spa-platform` is still stubbed: its orchestrator reaches for
+// `window.location` on construction.
 
 import {
   HttpErrorResponse,
@@ -93,8 +86,8 @@ async function run(
   const client = new FetchClient(instance, {
     fetchImpl: async (input: RequestInfo | URL, init?: RequestInit) => {
       const signed = input instanceof Request ? input : new Request(input, init);
-      // Asserted on every attempt: `toFetchRequest` carries no body, so nothing in the pipeline can
-      // consume Angular's. A used body would make the retry impossible.
+      // `toFetchRequest` carries no body, so nothing here can consume Angular's - a used body would
+      // make the retry impossible.
       expect(signed.bodyUsed).toBe(false);
       return runAttempt(withAuthHeaders(req, signed), next, attempt, (event) =>
         progress.push(event.type)
@@ -121,13 +114,13 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
     expect(getToken).toHaveBeenCalledTimes(1);
     expect(response?.status).toBe(200);
     expect(serverSaw).toHaveLength(1);
-    // The header is written by the SDK's own `Token.authorize()` and copied back onto Angular's
-    // request by `withAuthHeaders` - this asserts the whole round trip, not our half of it.
+    // Written by the SDK's own `Token.authorize()` and copied back by `withAuthHeaders`, so this
+    // asserts the whole round trip.
     expect(serverSaw[0].headers.get('Authorization')).toBe('Bearer access-token-abc');
   });
 
-  // The headline case: the SDK's 401 retry has to drive Angular's `next` a second time, and the
-  // caller has to end up with the *second* attempt's outcome.
+  // The SDK's 401 retry has to drive Angular's `next` a second time, and the caller has to end up
+  // with the *second* attempt's outcome.
   it('retries a 401 through Angular and reports the retry as the outcome', async () => {
     const req = new HttpRequest('GET', '/api/messages');
 
@@ -144,7 +137,7 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
       'Bearer access-token-abc',
     ]);
     expect(response?.status).toBe(200);
-    // What the caller would be handed: the 401 is gone, replaced by the retry that counted.
+    // What the caller would be handed: the 401 is gone, replaced by the retry.
     expect(attempt.current?.error).toBeUndefined();
     expect(attempt.current?.events).toEqual([expect.objectContaining({ status: 200 })]);
   });
@@ -157,8 +150,8 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
       new HttpResponse({ status: 200, body: { ok: true } }),
     ]);
 
-    // Angular's own request object is what carries the body, and it is re-cloned per attempt rather
-    // than streamed - so both attempts still have it.
+    // Angular's request object carries the body, and is re-cloned rather than streamed, so both
+    // attempts still have it.
     expect(serverSaw.map((r) => r.body)).toEqual([{ text: 'hello' }, { text: 'hello' }]);
     expect(attempt.current?.events).toEqual([expect.objectContaining({ body: { ok: true } })]);
   });
@@ -172,8 +165,7 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
     ]);
 
     // `runAttempt` filters status-bearing events out of the live stream, so a retried 401 is never
-    // visible as a response - but a progress bar still moves on both attempts. Nothing here carries
-    // a status, which is what makes forwarding them early safe.
+    // visible as a response - but a progress bar still moves on both attempts.
     expect(progress).not.toContain(HttpEventType.Response);
   });
 
@@ -189,11 +181,11 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
 
     expect(serverSaw).toHaveLength(1);
     expect(response?.status).toBe(500);
-    // The caller gets Angular's exact error, not the header-only stand-in the SDK saw.
+    // The caller gets Angular's exact error, not the header-only stand-in.
     expect(attempt.current?.error).toBe(error);
   });
 
-  // `getToken()` resolving `null` is how the SDK reports "no credential, and I am not redirecting".
+  // `getToken()` resolving `null` is how the SDK reports no credential.
   it('rejects before sending anything when no credential is available', async () => {
     const req = new HttpRequest('GET', '/api/messages');
 
@@ -211,16 +203,15 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
       new HttpErrorResponse({ status: 0, statusText: 'Unknown Error' }),
     ]);
 
-    // The bridge rethrows a `TypeError`, which is how `APIClient.isNetworkError` detects one - so
-    // the SDK emits `network_failure` rather than treating status 0 as a retryable HTTP status.
+    // The bridge rethrows a `TypeError`, which is how `APIClient.isNetworkError` detects one, so the
+    // SDK emits `network_failure` rather than treating status 0 as retryable.
     expect((error as Error).message).toMatch(/Network failure/);
     expect(attempt.current?.error?.status).toBe(0);
   });
 
-  // A base-*relative* URL, which is the only kind the base path participates in: `/api/messages`
-  // resolves the same against `https://app.example.com/app/` as against the bare origin, so it
-  // cannot detect a regression here. Angular hands the interceptor whatever URL the caller passed,
-  // unnormalized, so `api/messages` under a `<base href="/app/">` is a real case.
+  // A base-*relative* URL, the only kind the base path participates in. Angular hands the
+  // interceptor whatever URL was passed, unnormalized, so `api/messages` under a `<base href>` is a
+  // real case.
   it('carries the base-href-resolved URL all the way through the SDK to the transport', async () => {
     const req = new HttpRequest('GET', 'api/messages');
     let signedUrl: string | undefined;
@@ -228,8 +219,8 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
     const { instance } = orchestrator();
     const client = new FetchClient(instance, {
       fetchImpl: async (input: RequestInfo | URL) => {
-        // What the SDK would sign a DPoP proof over, after its own `APIRequest` construction and
-        // `Token.authorize()` - not just what `toFetchRequest` returned.
+        // What the SDK would sign a DPoP proof over, after its own `Token.authorize()` - not just what
+        // `toFetchRequest` returned.
         signedUrl = (input as Request).url;
         return new Response(null, { status: 200 });
       },
@@ -237,8 +228,7 @@ describe('the bridge against the real auth-foundation FetchClient', () => {
 
     await client.fetch(toFetchRequest(req, 'https://app.example.com/app/'));
 
-    // Resolving against the origin instead would sign `/api/messages` for a request Angular sends
-    // to `/app/api/messages`, and a proof over the wrong URL is rejected by the resource server.
+    // Resolving against the origin would sign the wrong URL, and DPoP would reject the proof.
     expect(signedUrl).toBe('https://app.example.com/app/api/messages');
   });
 });

@@ -16,8 +16,8 @@ import { OKTA_HTTP_AUTH_CONFIG, OktaHttpAuthConfig } from './models/client-js.ht
 
 /**
  * Configures {@link oktaAuthInterceptor}. Pair it with `provideClientJsAuth`, and register the
- * interceptor itself through Angular's own `withInterceptors` so its position in the chain - which
- * decides whether the app's other interceptors observe the token - stays visible at the call site:
+ * interceptor through Angular's own `withInterceptors` so its position in the chain - which decides
+ * whether the app's other interceptors observe the token - stays visible at the call site:
  *
  * @example
  * providers: [
@@ -26,11 +26,9 @@ import { OKTA_HTTP_AUTH_CONFIG, OktaHttpAuthConfig } from './models/client-js.ht
  *   provideHttpClient(withInterceptors([myInterceptor, oktaAuthInterceptor])),
  * ]
  *
- * Deliberately not an `HttpFeature` passed into `provideHttpClient()`: `HttpFeatureKind` is a closed
- * enum with no slot for third-party features, so a `withOktaAuth()` would have to claim
- * `HttpFeatureKind.Interceptors` through the `ɵ`-prefixed (explicitly unstable) fields of
- * `HttpFeature`. A plain provider plus `withInterceptors` reads the same and depends on nothing
- * private.
+ * Not an `HttpFeature` for `provideHttpClient()`: `HttpFeatureKind` is a closed enum, so a
+ * `withOktaAuth()` would have to claim `HttpFeatureKind.Interceptors` through the `ɵ`-prefixed
+ * (explicitly unstable) fields of `HttpFeature`.
  */
 export function provideOktaHttpAuth(config: OktaHttpAuthConfig): EnvironmentProviders {
   if (typeof config?.authorizeRequest !== 'function') {

@@ -21,46 +21,40 @@ import { AngularAttempt, runAttempt, toFetchRequest, withAuthHeaders } from './c
 
 /**
  * Authorizes outgoing `HttpClient` requests with `@okta/okta-client-javascript`, keeping Angular's
- * own HTTP pipeline intact - other interceptors, `HttpContext`, `HttpErrorResponse`,
- * `httpResource()`, XSRF, XSSI stripping and `HttpTestingController` all keep working.
+ * HTTP pipeline intact - other interceptors, `HttpContext`, `HttpErrorResponse`, `httpResource()`,
+ * XSRF, XSSI stripping and `HttpTestingController` all keep working.
  *
- * Unlike a header-attaching interceptor, this hands the request to a real `FetchClient` and gives
- * client-js Angular's `next` as its transport (`APIClient`'s documented `fetchImpl` seam). So DPoP
- * nonce replay, the 401 retry, ACR step-up and 429 backoff all still run, unmodified, inside
- * client-js - while Angular still does body parsing, error mapping and XSSI stripping.
+ * Rather than attaching a header, this hands the request to a real `FetchClient` with Angular's
+ * `next` as its transport (`APIClient`'s `fetchImpl` seam), so DPoP nonce replay, the 401 retry,
+ * ACR step-up and 429 backoff all still run inside client-js.
  *
  * Requires {@link provideOktaHttpAuth} alongside {@link provideClientJsAuth}, and does nothing
- * without a matching {@link OktaHttpAuthConfig.authorizeRequest} - see that option for why there is
- * no default.
+ * without a matching {@link OktaHttpAuthConfig.authorizeRequest}.
  *
  * Register it **last** so the app's own interceptors run before auth and never observe the token:
  *
  * @example
  * provideHttpClient(withInterceptors([loggingInterceptor, oktaAuthInterceptor]))
  *
- * ### What the app's other interceptors see
+ * Interceptors registered before this one see one logical request without auth headers; those after
+ * it see the token and each retry attempt separately. A retried 401 is invisible to anything above
+ * it, so an interceptor counting 401s will under-report.
  *
- * Interceptors registered *before* this one see one logical request, without auth headers.
- * Interceptors registered *after* it see the token, and see each retry attempt separately. Because
- * client-js's retries happen inside this interceptor, a retried 401 is invisible to anything above
- * it - an interceptor counting 401s will under-report.
- *
- * Failures raised by client-js itself rather than by the server (no credential available, a DPoP
- * nonce challenge with no nonce) surface as an `HttpErrorResponse` with `status: 0` and the original
- * error on `.error`, so a handler branching on `status === 401` will not catch them.
+ * Failures raised by client-js itself rather than the server surface as an `HttpErrorResponse` with
+ * `status: 0` and the original error on `.error`, so a handler branching on `status === 401` will
+ * not catch them.
  */
 export const oktaAuthInterceptor: HttpInterceptorFn = (req, next): Observable<HttpEvent<unknown>> => {
   const config = inject(OKTA_HTTP_AUTH_CONFIG, { optional: true });
   const orchestrator = inject(CLIENT_JS_ORCHESTRATOR, { optional: true });
-  // Injected rather than read off the global, so the URL client-js signs is the one Angular's own
-  // backends resolve to - including under a `<base href>` and on the server.
+  // Injected so the URL client-js signs is the one Angular's backends resolve to, including under
+  // a `<base href>` and on the server.
   const baseUrl = inject(DOCUMENT).baseURI;
 
   if (!config && isDevMode()) {
-    // `provideOktaHttpAuth` throws when misconfigured; forgetting it altogether is the silent
-    // failure - the config is `optional` here, so every request would pass through unauthenticated
-    // and the app would just look signed out. Warned rather than thrown: an interceptor that threw
-    // would take down requests that were never meant to be authorized in the first place.
+    // The config is `optional`, so forgetting the provider would silently pass every request
+    // through unauthenticated. Warned rather than thrown, which would take down requests that were
+    // never meant to be authorized.
     warnMissingConfig(inject(EnvironmentInjector));
   }
 
@@ -73,24 +67,19 @@ export const oktaAuthInterceptor: HttpInterceptorFn = (req, next): Observable<Ht
 
   const params = req.context.get(OKTA_AUTH_PARAMS);
 
-  // Everything runs inside the `Observable` so that `fetchImpl` can reach `subscriber` and forward
-  // progress events the moment Angular emits them, rather than after the request has settled. It
-  // also means nothing starts until something subscribes, and that each subscription gets its own
-  // `FetchClient` and its own attempt bookkeeping.
+  // Inside the `Observable` so `fetchImpl` can reach `subscriber` and forward progress events as
+  // Angular emits them. It also means nothing starts until something subscribes, and each
+  // subscription gets its own `FetchClient` and attempt bookkeeping.
   return new Observable<HttpEvent<unknown>>((subscriber) => {
     const attempt: { current?: AngularAttempt } = {};
 
-    // One `FetchClient` per request: `fetchImpl` is fixed at construction, and `next` differs per
-    // request. The constructor is `super(params)` plus a field assignment, and the DPoP nonce cache
-    // is `Platform.DPoPNonceCache` - platform-level, not per-instance - so instances still share
-    // cached nonces. A consumer's own `fetchClient` (and anything registered on it via
-    // `addInterceptor`/`defaultHeaders`) is intentionally not reused here: on this path Angular's
-    // interceptors fill that role.
+    // One per request, since `fetchImpl` is fixed at construction and `next` differs per request.
+    // The DPoP nonce cache is platform-level, not per-instance, so instances still share nonces. A
+    // consumer's own `fetchClient` is not reused: here Angular's interceptors fill that role.
     const client = new FetchClient(orchestrator, {
-      // `APIClient.Configuration.fetchImpl` - the client-js transport seam, unrelated to the
-      // same-named field on Angular's own `FetchBackend`. Typed as the full `fetch` signature,
-      // though `APIClient.sendRequest` only ever calls it with the `APIRequest` it just authorized;
-      // the narrowing keeps the contract honest.
+      // `APIClient.Configuration.fetchImpl`, unrelated to the same-named field on Angular's
+      // `FetchBackend`. Typed as the full `fetch` signature, though `sendRequest` only ever calls
+      // it with the `APIRequest` it just authorized.
       fetchImpl: async (input: RequestInfo | URL, init?: RequestInit) => {
         const signed = input instanceof Request ? input : new Request(input, init);
         return runAttempt(withAuthHeaders(req, signed), next, attempt, (event) => subscriber.next(event));
@@ -99,8 +88,7 @@ export const oktaAuthInterceptor: HttpInterceptorFn = (req, next): Observable<Ht
 
     client.fetch(toFetchRequest(req, baseUrl), { ...params }).then(
       () => {
-        // The resolved `Response` is the header-only stand-in client-js made its retry decisions
-        // from; the caller gets Angular's own events instead.
+        // The resolved `Response` is the header-only stand-in; the caller gets Angular's events.
         const current = attempt.current;
 
         if (current?.error) {
@@ -120,9 +108,8 @@ export const oktaAuthInterceptor: HttpInterceptorFn = (req, next): Observable<Ht
 
 /**
  * Guards the warning so a long-lived app doesn't log it on every request. Keyed on the injector
- * rather than a module-level flag: the mistake is one missing provider at bootstrap, so once per
- * injector is the useful amount - and it keeps a second app on the page (or a second test) getting
- * its own warning instead of being silenced by the first.
+ * rather than a module-level flag, so a second app on the page (or a second test) still gets its
+ * own warning instead of being silenced by the first.
  */
 const missingConfigWarned = new WeakSet<EnvironmentInjector>();
 
@@ -150,16 +137,15 @@ function toHttpError(
     return error;
   }
 
-  // client-js gave up on an attempt that Angular had already failed - a 5xx it stopped retrying, or
-  // a network failure, which arrives as the `TypeError` the bridge rethrows so client-js can detect
-  // it by message. Either way the caller should get Angular's own error object, not the stand-in.
+  // client-js gave up on an attempt Angular had already failed, so the caller should get Angular's
+  // own error object rather than the stand-in.
   const recorded = attempt.current?.error;
   if (recorded) {
     return recorded;
   }
 
-  // Anything left came from client-js before or instead of a request (no credential available, a
-  // nonce challenge with no nonce) and has to be mapped into the shape callers expect.
+  // Anything left came from client-js before or instead of a request, so it has to be mapped into
+  // the shape callers expect.
   return new HttpErrorResponse({
     error,
     status: 0,

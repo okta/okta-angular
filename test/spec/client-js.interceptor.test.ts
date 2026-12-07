@@ -264,8 +264,7 @@ describe('oktaAuthInterceptor', () => {
     it('surfaces a client-js failure as an HttpErrorResponse with status 0', async () => {
       const { http } = setup();
       const failure = new Error('Unable to acquire token to sign request');
-      // Rejects before any request reaches the transport, so Angular never sees one and there is no
-      // error of its own to prefer.
+      // Rejects before any request reaches the transport, so Angular has no error of its own.
       setFetchBehavior(() => Promise.reject(failure));
 
       const error = await capture(http.get('/api/messages').toPromise());
@@ -313,8 +312,8 @@ describe('oktaAuthInterceptor', () => {
       const req = httpMock.expectOne('/api/upload');
 
       req.event({ type: HttpEventType.UploadProgress, loaded: 50, total: 100 });
-      // The assertion that matters: the caller has the event *now*, before the response exists.
-      // Buffering the stream and replaying it on completion would leave this empty.
+      // The caller has the event *now*, before the response lands. Buffering and replaying on
+      // completion would leave this empty.
       expect(seen).toEqual(['Sent', 'UploadProgress']);
 
       req.event({ type: HttpEventType.DownloadProgress, loaded: 10, total: 100 });
@@ -323,7 +322,7 @@ describe('oktaAuthInterceptor', () => {
       req.flush({ ok: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
 
-      // The response arrives once, at the end - and no progress event is replayed a second time.
+      // The response arrives once, at the end, with no progress event replayed.
       expect(seen).toEqual(['Sent', 'UploadProgress', 'DownloadProgress', 'Response']);
     });
 
@@ -346,9 +345,8 @@ describe('oktaAuthInterceptor', () => {
       first.flush({ message: 'expired' }, { status: 401, statusText: 'Unauthorized' });
       await new Promise((resolve) => setTimeout(resolve, 0));
 
-      // Progress from the failed attempt was reported live, but its 401 response was not: the
-      // caller must not see a response for an attempt client-js went on to retry. By now the retry
-      // has started, so its `Sent` is expected - a `Response` is not.
+      // Progress from the failed attempt was reported live, but its 401 response was not. The
+      // second attempt has started, so its `Sent` is expected; a `Response` is not.
       expect(seen).not.toContain('Response');
 
       const retry = httpMock.expectOne('/api/upload');
@@ -356,8 +354,7 @@ describe('oktaAuthInterceptor', () => {
       retry.flush({ ok: true });
       await new Promise((resolve) => setTimeout(resolve, 0));
 
-      // The bar restarts on the retry - the upload genuinely happens twice - and only the
-      // successful response is delivered.
+      // The bar restarts on the retry, and only the successful response is delivered.
       expect(seen).toEqual(['Sent', 'UploadProgress', 'Sent', 'UploadProgress', 'Response']);
     });
   });
@@ -365,7 +362,7 @@ describe('oktaAuthInterceptor', () => {
   describe('retries', () => {
     it('replays only the attempt that counted, so a retried 401 is invisible to the caller', async () => {
       const { http, httpMock } = setup();
-      // Drive the transport twice, as client-js does on a 401 or a DPoP nonce challenge.
+      // Drives the transport twice, as client-js does on a 401 or a DPoP nonce challenge.
       setFetchBehavior(async (input, stub) => {
         const first = await stub.fetchImpl(input);
         expect(first.status).toBe(401);
@@ -376,19 +373,18 @@ describe('oktaAuthInterceptor', () => {
 
       httpMock.expectOne('/api/messages').flush({ message: 'expired' }, { status: 401, statusText: 'Unauthorized' });
 
-      // The retry is issued several promise hops after the first attempt resolves, so it does not
-      // exist until the microtask queue has fully drained.
+      // The retry is issued several promise hops later, so it needs the queue fully drained.
       await new Promise((resolve) => setTimeout(resolve, 0));
       httpMock.expectOne('/api/messages').flush([{ id: 9 }]);
 
-      // The 401 never reaches the caller - the successful retry is what gets replayed.
+      // The 401 never reaches the caller; the successful retry is what gets replayed.
       await expect(done).resolves.toEqual([{ id: 9 }]);
     });
   });
 });
 
-// `provideOktaHttpAuth` throws when misconfigured, but forgetting it entirely is silent: the config
-// is injected `optional` and defaults to authorizing nothing, so the app just looks signed out.
+// Forgetting the provider entirely is silent: the config is `optional` and defaults to
+// authorizing nothing, so the app just looks signed out.
 describe('oktaAuthInterceptor without provideOktaHttpAuth', () => {
   let warn: jest.SpyInstance;
 
@@ -423,8 +419,7 @@ describe('oktaAuthInterceptor without provideOktaHttpAuth', () => {
     await done;
 
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('provideOktaHttpAuth'));
-    // The request still goes out, unauthorized - an interceptor that threw would take down requests
-    // that were never meant to be authorized in the first place.
+    // The request still goes out, unauthorized; throwing would take down unrelated requests.
     expect(fetchClientStubs).toHaveLength(0);
   });
 
@@ -440,8 +435,6 @@ describe('oktaAuthInterceptor without provideOktaHttpAuth', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
-  // An explicit per-request opt-in still works without the provider, so the warning must not be
-  // mistaken for "nothing can be authorized".
   it('still honours an OKTA_AUTHORIZE_REQUEST opt-in', async () => {
     const { http, httpMock } = setupWithoutConfig();
 

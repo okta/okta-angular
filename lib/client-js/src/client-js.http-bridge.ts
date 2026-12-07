@@ -20,9 +20,8 @@ import { lastValueFrom, tap, toArray } from 'rxjs';
  */
 export interface AngularAttempt {
   /**
-   * The outcome-bearing events the attempt emitted - `ResponseHeader`, `Response`, `User` - replayed
-   * to the caller if this is the attempt that counts. Progress events are *not* here: they were
-   * already forwarded live (see {@link isProgressEvent}).
+   * The outcome-bearing events the attempt emitted, replayed to the caller if this is the attempt
+   * that counts. Progress events are not here - they were already forwarded live.
    */
   events: HttpEvent<unknown>[];
   /** Angular's own error object, kept so the exact `HttpErrorResponse` can be rethrown. */
@@ -32,11 +31,9 @@ export interface AngularAttempt {
 /**
  * Whether an event can be forwarded to the caller before the request's outcome is known.
  *
- * `Sent` and the two progress events carry no status, so emitting them early tells the caller
- * nothing about how the request ended - which is what makes live progress reporting safe here.
- * `ResponseHeader` and `Response` both carry a status, so they are withheld and replayed from
- * whichever attempt ended up counting; otherwise a 401 that client-js went on to retry would be
- * visible to the caller as a response.
+ * `Sent` and the progress events carry no status, so emitting them early is safe.
+ * `ResponseHeader` and `Response` do, so they are withheld and replayed from the attempt that
+ * counted - otherwise a 401 client-js went on to retry would surface to the caller as a response.
  *
  * @internal
  */
@@ -49,11 +46,8 @@ export function isProgressEvent(event: HttpEvent<unknown>): boolean {
 }
 
 /**
- * The headers `Token.authorize()` writes. Copied back onto Angular's request by name rather than
- * diffed, so an unrelated header that client-js happens to normalize differently can't leak in.
- *
- * `X-Okta-User-Agent-Extended` comes from `APIClient.defaultHeaders` and goes out on any direct
- * `FetchClient.fetch()` call too, so it's carried over for parity.
+ * The headers `Token.authorize()` writes. Copied by name rather than diffed, so an unrelated header
+ * client-js normalizes differently can't leak in.
  *
  * @internal
  */
@@ -62,14 +56,12 @@ const AUTH_HEADERS = ['authorization', 'dpop', 'x-okta-user-agent-extended'];
 /**
  * Builds the `Request` handed to `FetchClient.fetch()`.
  *
- * Deliberately carries method, URL and headers but **no body**. Nothing in the client-js pipeline
- * reads the request body - `authorize()` only sets headers, and a DPoP proof covers method, URL,
- * access token and nonce - so serializing Angular's body a second time would cost memory on large
- * uploads and buy nothing. The real body travels through Angular untouched.
+ * Carries method, URL and headers but **no body**: nothing in the client-js pipeline reads the
+ * request body, so serializing Angular's a second time would cost memory on large uploads for
+ * nothing. The real body travels through Angular untouched.
  *
- * A relative URL is resolved against `document.baseURI`, which is what Angular's own backends do -
- * resolving against the origin instead would sign `/api/x` for a request that goes out to
- * `/app/api/x` under a `<base href="/app/">`, and a DPoP proof over the wrong URL is rejected.
+ * A relative URL resolves against `document.baseURI`, matching Angular's own backends - resolving
+ * against the origin would sign the wrong URL under a `<base href>`, and DPoP would reject it.
  *
  * @internal
  */
@@ -107,17 +99,15 @@ export function withAuthHeaders(req: HttpRequest<unknown>, signed: Request): Htt
  * Turns an Angular response (or error) into the `Response` client-js needs to decide whether to
  * retry.
  *
- * Header-only on purpose: `FetchClient` and `APIClient` read `status`, `ok` and the
- * `www-authenticate` / `dpop-nonce` / `retry-after` headers off a response, and never its body.
- * (If a future client-js release parses an error body, it would see an empty one here - worth
- * re-checking on each SDK bump.) Angular's real body never leaves Angular's stream.
+ * Header-only: client-js reads `status`, `ok` and the `www-authenticate`/`dpop-nonce`/`retry-after`
+ * headers, never the body. Worth re-checking on each SDK bump, since a release that parses an error
+ * body would see an empty one here.
  *
  * @internal
  */
 export function toFetchResponse(status: number, headers: Headers): Response {
-  // `Response` rejects statuses outside 200-599, and 1xx/204/205/304 must have a null body - which
-  // is what this is, so only the range needs clamping. Status 0 never reaches here: a network
-  // failure is surfaced as a thrown `TypeError` instead, which is how client-js detects one.
+  // `Response` rejects statuses outside 200-599. Status 0 never reaches here - a network failure is
+  // thrown as a `TypeError` instead, which is how client-js detects one.
   const safeStatus = status >= 200 && status <= 599 ? status : 500;
   return new Response(null, { status: safeStatus, headers });
 }
@@ -140,12 +130,9 @@ export function toFetchHeaders(source: { keys(): string[]; getAll(name: string):
 /**
  * Runs one `next()` attempt to completion and reports it back in client-js's terms.
  *
- * Progress events are forwarded to `onProgress` *as they arrive*, because a progress bar is useless
- * if it only updates once the response has landed. Everything that carries a status is buffered and
- * replayed later from the attempt that counted, so a retried 401 never surfaces as a response.
- *
- * A caller watching progress across a client-js retry sees the bar restart - the second attempt
- * re-uploads from zero, which is what is actually happening on the wire.
+ * Progress events are forwarded to `onProgress` as they arrive; everything carrying a status is
+ * buffered and replayed from the attempt that counted. A caller watching progress across a retry
+ * sees the bar restart, which is what is happening on the wire.
  *
  * @internal
  */
@@ -166,7 +153,7 @@ export async function runAttempt(
         toArray()
       )
     );
-    // Progress events were already delivered live; replaying them would double-report.
+    // Already delivered live; replaying them would double-report.
     attempt.current = { events: events.filter((event) => !isProgressEvent(event)) };
     const last = events[events.length - 1] as { status?: number; headers?: unknown } | undefined;
     return toFetchResponse(
@@ -179,9 +166,8 @@ export async function runAttempt(
     }
     attempt.current = { events: [], error };
 
-    // Angular reports a transport-level failure as status 0. client-js detects a network failure by
-    // message, not by type, so this is what makes it emit `network_failure` rather than treating
-    // the attempt as a retryable HTTP status.
+    // Angular reports a transport failure as status 0. client-js detects one by message, not type,
+    // so this is what makes it emit `network_failure` rather than a retryable HTTP status.
     if (error.status === 0) {
       throw new TypeError('Failed to fetch');
     }

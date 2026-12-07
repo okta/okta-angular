@@ -42,13 +42,10 @@ export const OKTA_AUTH_PARAMS = new HttpContextToken<TokenOrchestrator.Authorize
 
 export interface OktaHttpAuthConfig {
   /**
-   * Which requests `oktaAuthInterceptor` authorizes. Required, and deliberately so: the interceptor
-   * sees *every* `HttpClient` request the app makes - translation files, templates, third-party
-   * images, health checks - and only the app knows which of those are its own API.
-   *
-   * This inverts `FetchClient`'s own `defaultRequestOptions.authorizeRequest: true`, which is right
-   * for an explicit "call my API" helper and wrong for an interceptor. Authorizing indiscriminately
-   * would mean a cache miss on `/assets/i18n/en.json` redirects the whole browser to Okta.
+   * Which requests `oktaAuthInterceptor` authorizes. Required, because the interceptor sees *every*
+   * `HttpClient` request the app makes - translation files, templates, third-party images - and only
+   * the app knows which of those are its own API. Authorizing indiscriminately would mean a cache
+   * miss on `/assets/i18n/en.json` redirects the whole browser to Okta.
    *
    * A request can override this either way via the {@link OKTA_AUTHORIZE_REQUEST} context token.
    *
