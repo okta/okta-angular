@@ -570,26 +570,9 @@ The `data` shape is exported as `ClientJsRouteData` if you want to type your rou
 
 ##### Requesting params is not the same as being granted them
 
-Those params are a **request**. `getToken()` resolving tells you a token exists, not that the request was honored, and the SDK's credential selection only filters on `scopes` — so a route asking for `acrValues` would otherwise be entered on a stored single-factor token with the declaration having had no effect at all. `tokenGuard` reconciles that one before it allows the route:
+Those params are a **request**, and `getToken()` resolving tells you a token exists rather than that the request was honored. The SDK decides which stored credential satisfies them and requests a new token when none does; the guard forwards the params and returns whatever the SDK resolves.
 
-| Param | Enforced by the guard? | How |
-|---|---|---|
-| `acrValues` | yes | compared against the `acr` claim of the ID token |
-| `scopes` | no — the SDK handles it | a stored credential is only reused when it carries every requested scope, so a missing one triggers a fresh authorize request |
-| `maxAge` | **no** | verifiable via `auth_time`, but needs a clock-skew policy only your app can pick |
-| `issuer`, `clientId` | n/a | the SDK itself rejects values that differ from the flow's own |
-
-Whatever the guard does not enforce, the resource server must. A token can legitimately come back with fewer scopes than requested — [RFC 6749 §3.3](https://www.rfc-editor.org/rfc/rfc6749#section-3.3) lets the authorization server ignore part of a scope request — so treat the guard as routing, not authorization.
-
-When the check fails there is no redirect left to fall back on — `getToken()` already succeeded — so the guard returns `false` and the navigation is aborted. **Give such an app a wildcard or error route**, or pass `onUnsatisfiedParams` to decide for yourself:
-
-```typescript
-provideClientJsAuth({
-  orchestrator,
-  onUnsatisfiedParams: ({ unsatisfied }) =>
-    new RedirectCommand(inject(Router).parseUrl(`/step-up?missing=${unsatisfied.join(',')}`)),
-});
-```
+`maxAge` is passed through but not verified by either layer — verifying it needs a clock-skew policy only your app can pick. A token can also legitimately come back with fewer scopes than requested, since [RFC 6749 §3.3](https://www.rfc-editor.org/rfc/rfc6749#section-3.3) lets the authorization server ignore part of a scope request.
 
 > :warning: **Guards are a UX affordance, not a security boundary.** Everything above runs in the browser, where the user controls the code. Always verify permissions, scopes and claims again on the resource server — see [`@okta/jwt-verifier`](https://github.com/okta/okta-jwt-verifier-js) for validating an access token server-side.
 

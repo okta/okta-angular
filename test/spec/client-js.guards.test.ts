@@ -43,8 +43,8 @@ function fakeRouteArgs(data: Record<string, unknown> = {}): [ActivatedRouteSnaps
 }
 
 /**
- * A `Token` double carrying only what the guard's claim check reads. `scopes` is a getter on the
- * real class, derived from the space-delimited `scope` string.
+ * A `Token` double. `scopes` is a getter on the real class, derived from the space-delimited
+ * `scope` string.
  */
 function tokenDouble({ scope = '', acr }: { scope?: string; acr?: string } = {}): Token {
   return {
@@ -224,158 +224,31 @@ describe('tokenGuard', () => {
     });
   });
 
-  // `AuthorizeParams` is a request, not a contract - the authorization server can issue a token
-  // that ignores it, and `getToken()` resolving says nothing about whether the ask was honored.
-  describe('claim check against the requested params', () => {
-    function setupWithToken(token: Token | null, config?: Partial<ClientJsAuthConfig>) {
-      const getToken = jest.fn().mockResolvedValue(token);
-      setup({ getToken } as unknown as AuthorizationCodeFlowOrchestrator, config);
-      return getToken;
-    }
+  // The SDK matches `acrValues` against stored credentials and requests a new token when none
+  // qualifies, so the guard forwards the params and trusts the result.
+  describe('requested params', () => {
+    it('forwards acrValues to the SDK and trusts its verdict', async () => {
+      const getToken = jest.fn().mockResolvedValue(tokenDouble({ acr: 'urn:okta:loa:2fa:any' }));
+      setup({ getToken } as unknown as AuthorizationCodeFlowOrchestrator);
 
-    it('allows the route when the requested acrValues came back', async () => {
-      setupWithToken(tokenDouble({ scope: 'openid admin', acr: 'urn:okta:loa:2fa:any' }));
-
+      const params = { scopes: ['openid', 'admin'], acrValues: 'urn:okta:loa:2fa:any' };
       const res = await TestBed.runInInjectionContext(() =>
-        tokenGuard(
-          ...fakeRouteArgs({
-            clientJs: { params: { scopes: ['openid', 'admin'], acrValues: 'urn:okta:loa:2fa:any' } },
-          })
-        )
+        tokenGuard(...fakeRouteArgs({ clientJs: { params } }))
       );
 
+      expect(getToken).toHaveBeenCalledWith(params);
       expect(res).toBe(true);
     });
 
-    // `scopes` are the SDK's to match: `selectCredential` filters on them, and
-    // okta-client-javascript#85 made that a one-directional superset test. A token short a requested
-    // scope means the authorization server declined it, which is out of scope for the guard.
-    it('allows the route when a requested scope is missing but acrValues are satisfied', async () => {
-      setupWithToken(tokenDouble({ scope: 'openid', acr: 'urn:okta:loa:2fa:any' }));
-
-      const res = await TestBed.runInInjectionContext(() =>
-        tokenGuard(
-          ...fakeRouteArgs({
-            clientJs: { params: { scopes: ['openid', 'admin'], acrValues: 'urn:okta:loa:2fa:any' } },
-          })
-        )
-      );
-
-      expect(res).toBe(true);
-    });
-
-    it('blocks the route when the acr claim does not match the requested acrValues', async () => {
-      setupWithToken(tokenDouble({ scope: 'openid', acr: 'urn:okta:loa:1fa' }));
+    it('blocks the route when the SDK resolves no token', async () => {
+      const getToken = jest.fn().mockResolvedValue(null);
+      setup({ getToken } as unknown as AuthorizationCodeFlowOrchestrator);
 
       const res = await TestBed.runInInjectionContext(() =>
         tokenGuard(...fakeRouteArgs({ clientJs: { params: { acrValues: 'urn:okta:loa:2fa:any' } } }))
       );
 
       expect(res).toBe(false);
-    });
-
-    it('blocks the route when acrValues were requested but the token has no idToken', async () => {
-      setupWithToken(tokenDouble({ scope: 'openid' }));
-
-      const res = await TestBed.runInInjectionContext(() =>
-        tokenGuard(...fakeRouteArgs({ clientJs: { params: { acrValues: 'urn:okta:loa:2fa:any' } } }))
-      );
-
-      expect(res).toBe(false);
-    });
-
-    it('accepts any member of a requested acrValues list', async () => {
-      setupWithToken(tokenDouble({ acr: 'urn:okta:loa:2fa:any' }));
-
-      const res = await TestBed.runInInjectionContext(() =>
-        tokenGuard(
-          ...fakeRouteArgs({
-            clientJs: { params: { acrValues: ['urn:okta:loa:2fa:any', 'urn:okta:loa:2fa:pwd'] } },
-          })
-        )
-      );
-
-      expect(res).toBe(true);
-    });
-
-    // Back-compat: a route with no params must behave exactly as it did before the check existed.
-    it('allows the route on any token when no params were requested', async () => {
-      setupWithToken(tokenDouble());
-
-      const res = await TestBed.runInInjectionContext(() => tokenGuard(...fakeRouteArgs()));
-
-      expect(res).toBe(true);
-    });
-
-    it('does not verify maxAge', async () => {
-      setupWithToken(tokenDouble({ scope: 'openid' }));
-
-      const res = await TestBed.runInInjectionContext(() =>
-        tokenGuard(...fakeRouteArgs({ clientJs: { params: { maxAge: 0 } } }))
-      );
-
-      expect(res).toBe(true);
-    });
-
-    describe('onUnsatisfiedParams', () => {
-      it('returns whatever the hook returns, with the unsatisfied params named', async () => {
-        const onUnsatisfiedParams = jest.fn().mockReturnValue(false);
-        const token = tokenDouble({ scope: 'openid', acr: 'urn:okta:loa:1fa' });
-        const params = { scopes: ['openid', 'admin'], acrValues: 'urn:okta:loa:2fa:any' };
-        setupWithToken(token, { onUnsatisfiedParams });
-
-        const res = await TestBed.runInInjectionContext(() =>
-          tokenGuard(...fakeRouteArgs({ clientJs: { params } }))
-        );
-
-        expect(onUnsatisfiedParams).toHaveBeenCalledWith({
-          token,
-          params,
-          unsatisfied: ['acrValues'],
-        });
-        expect(res).toBe(false);
-      });
-
-      // `inject()` is dead past the first `await`, so the guard has to carry an `Injector` across
-      // it. Uses the real `inject()` rather than `TestBed.inject()`, which would pass regardless.
-      it('awaits an async hook and runs it in an injection context', async () => {
-        setupWithToken(tokenDouble({ scope: 'openid', acr: 'urn:okta:loa:1fa' }), {
-          onUnsatisfiedParams: async () => new RedirectCommand(inject(Router).parseUrl('/step-up')),
-        });
-
-        const res = await TestBed.runInInjectionContext(() =>
-          tokenGuard(
-            ...fakeRouteArgs({ clientJs: { params: { acrValues: 'urn:okta:loa:2fa:any' } } })
-          )
-        );
-
-        expect((res as RedirectCommand).redirectTo).toEqual(
-          TestBed.inject(Router).parseUrl('/step-up')
-        );
-      });
-
-      it('is not called when the params were honored', async () => {
-        const onUnsatisfiedParams = jest.fn();
-        setupWithToken(tokenDouble({ scope: 'openid admin' }), { onUnsatisfiedParams });
-
-        await TestBed.runInInjectionContext(() =>
-          tokenGuard(...fakeRouteArgs({ clientJs: { params: { scopes: ['openid', 'admin'] } } }))
-        );
-
-        expect(onUnsatisfiedParams).not.toHaveBeenCalled();
-      });
-
-      it('is not called when no token came back at all', async () => {
-        const onUnsatisfiedParams = jest.fn();
-        setupWithToken(null, { onUnsatisfiedParams });
-
-        const res = await TestBed.runInInjectionContext(() =>
-          tokenGuard(...fakeRouteArgs({ clientJs: { params: { scopes: ['openid'] } } }))
-        );
-
-        expect(res).toBe(false);
-        expect(onUnsatisfiedParams).not.toHaveBeenCalled();
-      });
     });
   });
 });

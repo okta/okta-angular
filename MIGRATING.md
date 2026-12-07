@@ -8,20 +8,18 @@
 
 > :warning: `@okta/okta-angular/client-js` is **beta**. This section covers only behaviour that differs between the two entry points; see the [README](README.md#using-oktaokta-angularclient-js-opt-in-beta) for the API itself.
 
-### Step-up authentication is requested differently, and reacted to differently
+### Step-up authentication is requested differently
 
-Both entry points can demand an assurance level per route, but they are configured in different namespaces and recover from a mismatch in different ways.
+Both entry points can demand an assurance level per route, but they are configured in different namespaces.
 
 | | `okta-auth-js` guards | `client-js` `tokenGuard` |
 |---|---|---|
 | Route data | `data: { okta: { acrValues } }` | `data: { clientJs: { params: { acrValues } } }` |
 | Also supports `scopes` | no | yes |
-| `acr` claim verified | yes, inside `isAuthenticated()` | yes, after `getToken()` resolves |
-| On a mismatch | falls through to a fresh sign-in with the right params | guard returns `false`, or calls `onUnsatisfiedParams` |
+| `acr` claim verified | yes, inside `isAuthenticated()` | yes, by the SDK's credential selection |
+| On a mismatch | falls through to a fresh sign-in with the right params | same — the SDK requests a new token |
 
-The difference in the last row is the one to plan for. On the `okta-auth-js` path the `acr` check runs *before* the redirect, so a token with the wrong assurance level falls through to `handleLogin()` and the user is sent to Okta to step up. On the `client-js` path the redirect lives inside `orchestrator.getToken()` and has already been skipped by the time the token can be inspected — so there is nothing left to fall through to. A route using `params` therefore wants either a wildcard/error route or an `onUnsatisfiedParams` hook, or a user who cannot get the requested assurance level is blocked with no feedback.
-
-`maxAge` is passed through to the authorization server on the `client-js` path but is not verified by the guard; verifying it requires a clock-skew policy the library will not pick for you.
+`maxAge` is passed through to the authorization server on the `client-js` path but is not verified; verifying it requires a clock-skew policy the library will not pick for you.
 
 ## To version 8.x
 

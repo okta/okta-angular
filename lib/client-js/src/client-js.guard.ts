@@ -25,7 +25,6 @@ import {
   UrlSegment,
 } from '@angular/router';
 import { CLIENT_JS_CONFIG, CLIENT_JS_ORCHESTRATOR, ClientJsRouteData } from './models/client-js.config';
-import { satisfiesParams } from './satisfies-params';
 import { toRelativeUri } from './to-relative-uri';
 
 /**
@@ -41,45 +40,22 @@ import { toRelativeUri } from './to-relative-uri';
  * @example
  * { path: 'admin', canActivate: [tokenGuard], data: { clientJs: { params: { scopes: ['openid', 'admin'] } } } }
  *
- * Only `acrValues` is verified against the returned token; see {@link satisfiesParams}. A token that
- * doesn't satisfy the route's params returns `false`, or whatever
- * {@link ClientJsAuthConfig.onUnsatisfiedParams} returns. This is not a substitute for verifying
- * scopes and claims on the resource server.
+ * The SDK matches the params against stored credentials itself and requests a new token when none
+ * satisfies them. This is not a substitute for verifying scopes and claims on the resource server.
  */
 export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async (
   route: ActivatedRouteSnapshot | Route,
   state: RouterStateSnapshot | UrlSegment[]
 ): Promise<GuardResult> => {
-  const injector = inject(Injector);
   const orchestrator = inject(CLIENT_JS_ORCHESTRATOR);
   const router = inject(Router);
-  const { onUnsatisfiedParams } = inject(CLIENT_JS_CONFIG, { optional: true }) ?? {};
   // `data` is optional on `Route`, the `canMatch` shape
   const params = (route.data as ClientJsRouteData | undefined)?.clientJs?.params;
 
   const originalUri = targetUrl(state, router);
   const token = await orchestrator.getToken({ ...params, ...(originalUri && { originalUri }) });
 
-  if (!token) {
-    return false;
-  }
-
-  if (!params) {
-    return true;
-  }
-
-  const unsatisfied = satisfiesParams(token, params);
-
-  if (unsatisfied.length === 0) {
-    return true;
-  }
-
-  if (!onUnsatisfiedParams) {
-    return false;
-  }
-
-  // `inject()` is dead past the first `await`, so the hook runs through the captured injector
-  return runInInjectionContext(injector, () => onUnsatisfiedParams({ token, params, unsatisfied }));
+  return !!token;
 };
 
 /**

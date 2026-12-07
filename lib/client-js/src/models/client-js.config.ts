@@ -13,7 +13,7 @@
 import { InjectionToken } from '@angular/core';
 import type { GuardResult } from '@angular/router';
 import type { AuthorizationCodeFlowOrchestrator, SessionLogoutFlow } from '@okta/spa-platform/flows';
-import type { Token, TokenOrchestrator } from '@okta/auth-foundation';
+import type { TokenOrchestrator } from '@okta/auth-foundation';
 
 export interface ClientJsAuthConfig {
   /**
@@ -42,42 +42,7 @@ export interface ClientJsAuthConfig {
    * callback route with nothing rendered.
    */
   onLoginCallbackError?: (error: unknown) => GuardResult | Promise<GuardResult>;
-
-  /**
-   * Called by `tokenGuard` when `getToken()` resolved a token that does not satisfy the route's
-   * `params` - in practice, a route that asked for `acrValues` and got a credential whose `acr`
-   * claim says otherwise. Runs in the guard's injection context, so `inject()` works inside it.
-   *
-   * Without it the guard returns `false`, aborting the navigation without redirecting, which leaves
-   * the user on the page they started from with no feedback.
-   *
-   * @example
-   * onUnsatisfiedParams: ({ unsatisfied }) =>
-   *   new RedirectCommand(inject(Router).parseUrl(`/step-up?missing=${unsatisfied.join(',')}`))
-   */
-  onUnsatisfiedParams?: (info: UnsatisfiedParams) => GuardResult | Promise<GuardResult>;
 }
-
-/**
- * Handed to {@link ClientJsAuthConfig.onUnsatisfiedParams} when a route's requested authorize
- * params came back unhonored.
- */
-export interface UnsatisfiedParams {
-  /** The token `getToken()` resolved. Valid - just not for what the route asked for. */
-  token: Token;
-
-  /** The params the route asked for, as read from its `data`. */
-  params: TokenOrchestrator.AuthorizeParams;
-
-  /** Which of them the token does not satisfy. */
-  unsatisfied: UnsatisfiedParam[];
-}
-
-/**
- * A requested authorize param `tokenGuard` verifies against the returned token. Only `acrValues`
- * today - `scopes` are matched by the SDK's own credential selection.
- */
-export type UnsatisfiedParam = 'acrValues';
 
 /**
  * The shape `tokenGuard` reads out of a route's `data`. Spread it into `data` to get the key

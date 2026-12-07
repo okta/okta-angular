@@ -19,9 +19,4 @@ export {
   CLIENT_JS_ORCHESTRATOR,
   CLIENT_JS_SIGN_OUT_FLOW,
 } from './models/client-js.config';
-export type {
-  ClientJsAuthConfig,
-  ClientJsRouteData,
-  UnsatisfiedParam,
-  UnsatisfiedParams,
-} from './models/client-js.config';
+export type { ClientJsAuthConfig, ClientJsRouteData } from './models/client-js.config';
