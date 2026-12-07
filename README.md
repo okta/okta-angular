@@ -476,7 +476,7 @@ const oktaConfig = {
 
 `@okta/okta-angular/client-js` is a small set of Angular router adapters for [`@okta/okta-client-javascript`](https://github.com/okta/okta-client-javascript) (published as the `@okta/auth-foundation`, `@okta/oauth2-flows`, and `@okta/spa-platform` packages), offered as an alternative to the `@okta/okta-auth-js`-based API this library has always shipped.
 
-The two SDKs model authentication differently. `@okta/okta-auth-js` keeps a persistent `AuthState` that you subscribe to via `OktaAuthStateService`, and `OktaCallbackComponent`/the `okta.guard.ts` guards read from that state. `@okta/okta-client-javascript` has no such object: `AuthorizationCodeFlowOrchestrator.getToken()` and `FetchClient.fetch()` each resolve, refresh, or redirect on demand at the moment a token is actually needed, and there's nothing to subscribe to. The adapters below wrap that request-time model in Angular's native functional primitives (`CanActivateFn` and `HttpInterceptorFn`), wired into Angular's dependency injector the same way `provideOktaAuth`/`OKTA_AUTH` wire up the `okta-auth-js` path above — you register your already-constructed `orchestrator` once via `provideClientJsAuth`, and the exported helpers `inject()` it, rather than being built by factory functions you have to thread instances through yourself.
+Unlike `@okta/okta-auth-js`, which keeps a persistent `AuthState` you subscribe to, `@okta/okta-client-javascript` resolves, refreshes or redirects on demand at the moment a token is needed. The adapters below expose that through Angular's functional primitives (`CanActivateFn` and `HttpInterceptorFn`): register your orchestrator once with `provideClientJsAuth`, and the exported helpers `inject()` it.
 
 ### Installation
 
@@ -516,9 +516,9 @@ export const appConfig: ApplicationConfig = {
 };
 ```
 
-`emitBeforeRedirect: false` is not a tuning knob — it is required unless you register a listener. It defaults to `true`, and when true `AuthorizationCodeFlowOrchestrator.requestToken()` emits a `login_prompt_required` event and then awaits a promise that only that event payload's `done()` callback resolves. The SDK's event emitter is a no-op when nothing is listening, so with the default and no listener the promise never settles: `getToken()` never resolves, `tokenGuard` never returns, and the navigation stalls with no error and no redirect to Okta.
+`emitBeforeRedirect: false` is required unless you register a `login_prompt_required` listener. It defaults to `true`, and the SDK then waits for that listener to call `done()` before redirecting — with no listener, the navigation stalls with no error and no redirect to Okta.
 
-Keep the default only if you register a listener, which is the hook to use when you want to run something — a confirmation prompt, analytics — immediately before the redirect. The redirect happens when you call `done()`:
+Keep the default when you want to run something immediately before the redirect, such as a confirmation prompt. The redirect happens when you call `done()`:
 
 ```typescript
 orchestrator.on('login_prompt_required', ({ done }) => {
@@ -527,7 +527,7 @@ orchestrator.on('login_prompt_required', ({ done }) => {
 });
 ```
 
-Then use the exported `tokenGuard` and `loginCallbackGuard` directly in your route config — no factories, no manual wiring of instances:
+Then use `tokenGuard` and `loginCallbackGuard` directly in your route config:
 
 ```typescript
 // app.routes.ts
@@ -544,23 +544,23 @@ export const routes: Routes = [
 ];
 ```
 
-The orchestrator you register is the one every export here resolves through DI, so a `TestBed` that overrides `CLIENT_JS_ORCHESTRATOR` substitutes it for all of them at once — the guards and `signOut`.
+Keep the callback route a sibling of your protected routes, not a child of one — a `tokenGuard` on a parent route runs first and redirects to Okta before the code can be redeemed.
 
-The callback route needs no component of its own — `loginCallbackGuard` redirects before anything renders. Give it an empty `children: []` (or any placeholder component you like) to satisfy the router's requirement that a route do *something*.
+The callback route needs no component: `loginCallbackGuard` redirects before anything renders. `children: []` satisfies the router's requirement that a route do something.
 
 #### `tokenGuard`
 
-`tokenGuard` is typed `CanActivateFn & CanActivateChildFn & CanMatchFn`, so it works in all three positions. Note that `canMatch` is not a drop-in swap for `canActivate` in behaviour: a rejected `canMatch` makes the router skip the route and keep matching (falling through to a later route or a wildcard), whereas a rejected `canActivate` aborts the navigation. Since `getToken()` redirects to sign-in rather than resolving falsy in the common case, the difference rarely shows up — but pick the hook for the routing semantics you want, not because the two are interchangeable.
+`tokenGuard` is typed `CanActivateFn & CanActivateChildFn & CanMatchFn`, so it works in all three positions. A rejected `canMatch` makes the router skip the route and keep matching; a rejected `canActivate` aborts the navigation. Pick the one whose routing semantics you want.
 
-In all three positions the guard passes the route being navigated to as `getToken({ originalUri })`, so a link click into a protected route returns the user to that route rather than to the one they left. This matters because the router does not commit the browser URL until after guards resolve (`urlUpdateStrategy: 'deferred'`, the default), so the SDK's own default — the current `window.location` — would record the page being navigated *away from*. You do not need `urlUpdateStrategy: 'eager'` to get the right behaviour.
+The guard records the route being navigated to, so signing in from a link click returns the user to that route rather than the one they left.
 
-If your orchestrator is configured `avoidPrompting: true`, the guard **rejects** rather than returning `false` — the SDK's silent check throws when it fails, so a blocked navigation arrives as a router `NavigationError`. Register `withNavigationErrorHandler()` (or handle `Router.events`/a global `ErrorHandler`) or the user is left on the page they started from with nothing to show for it:
+With `avoidPrompting: true` the guard **rejects** rather than returning `false`, so a blocked navigation arrives as a router `NavigationError`. Handle it with `withNavigationErrorHandler()`, `Router.events` or a global `ErrorHandler`, or the user is left on the page they started from with no feedback:
 
 ```typescript
 provideRouter(routes, withNavigationErrorHandler(() => inject(Router).parseUrl('/signed-out')))
 ```
 
-To pass per-route [`TokenOrchestrator.AuthorizeParams`](https://github.com/okta/okta-client-javascript) (e.g. extra scopes), set them on the route's `data`, the same way the existing `okta-auth-js` guards read `route.data['okta']['acrValues']`:
+To pass per-route [`TokenOrchestrator.AuthorizeParams`](https://github.com/okta/okta-client-javascript) (e.g. extra scopes), set them on the route's `data`:
 
 ```typescript
 { path: 'admin', canActivate: [tokenGuard], data: { clientJs: { params: { scopes: ['openid', 'admin'] } } } }
@@ -568,19 +568,15 @@ To pass per-route [`TokenOrchestrator.AuthorizeParams`](https://github.com/okta/
 
 The `data` shape is exported as `ClientJsRouteData` if you want to type your route definitions against it.
 
-##### Requesting params is not the same as being granted them
+These params are a **request**. The SDK selects a stored credential that satisfies them and requests a new token when none does, but the authorization server may still issue a token that does not honor them — [RFC 6749 §3.3](https://www.rfc-editor.org/rfc/rfc6749#section-3.3) lets it ignore part of a scope request. `maxAge` is passed through unverified.
 
-Those params are a **request**, and `getToken()` resolving tells you a token exists rather than that the request was honored. The SDK decides which stored credential satisfies them and requests a new token when none does; the guard forwards the params and returns whatever the SDK resolves.
-
-`maxAge` is passed through but not verified by either layer — verifying it needs a clock-skew policy only your app can pick. A token can also legitimately come back with fewer scopes than requested, since [RFC 6749 §3.3](https://www.rfc-editor.org/rfc/rfc6749#section-3.3) lets the authorization server ignore part of a scope request.
-
-> :warning: **Guards are a UX affordance, not a security boundary.** Everything above runs in the browser, where the user controls the code. Always verify permissions, scopes and claims again on the resource server — see [`@okta/jwt-verifier`](https://github.com/okta/okta-jwt-verifier-js) for validating an access token server-side.
+> :warning: **Guards are a UX affordance, not a security boundary.** Always verify permissions, scopes and claims on the resource server — see [`@okta/jwt-verifier`](https://github.com/okta/okta-jwt-verifier-js) for validating an access token server-side.
 
 #### `loginCallbackGuard`
 
-`loginCallbackGuard` replaces `OktaCallbackComponent` for this SDK: it resumes the flow from the current URL and returns a [`RedirectCommand`](https://angular.dev/api/router/RedirectCommand) pointing at the original pre-login URL. The `originalUri` recorded when the flow started is treated as untrusted input — anything that isn't a same-origin URL collapses to `/` rather than being followed.
+`loginCallbackGuard` handles the redirect back from Okta: it redeems the authorization code and returns a [`RedirectCommand`](https://angular.dev/api/router/RedirectCommand) to the pre-login URL. That URL is treated as untrusted input — anything not same-origin collapses to `/`. Because the redirect resolves within the same navigation, the callback URL never enters history and its code cannot be replayed by pressing back.
 
-`orchestrator.resumeFlow()` **throws** when the authorization server returns an error (`access_denied`, an expired or replayed `state`, a user closing the Okta-hosted form, etc.). By default the guard lets that rejection propagate, which surfaces as a failed navigation — the browser stays on the callback URL and your `ErrorHandler` sees the error. To handle it in-app, pass `onLoginCallbackError`; whatever it returns becomes the guard's result:
+It **throws** when the authorization server returns an error (`access_denied`, an expired or replayed `state`, a user closing the Okta-hosted form). By default that surfaces as a failed navigation, leaving the browser on the callback URL with nothing rendered. Pass `onLoginCallbackError` to handle it in-app; whatever it returns becomes the guard's result:
 
 ```typescript
 provideClientJsAuth({
@@ -612,7 +608,7 @@ provideClientJsAuth({
 });
 ```
 
-`signOut()` calls `inject()`, so it has to run in an injection context — which means a field initializer, a constructor, a `useFactory`, or a function Angular itself invokes (a guard, resolver or interceptor). A **click handler is not one**: what decides this is not where the code sits but who calls it, so a `logout()` method calling `signOut()` directly throws `NG0203`. Capture an `Injector` and go through `runInInjectionContext`. Pass `{ revokeTokens: false }` to drop the local credential without revoking at the authorization server:
+`signOut()` calls `inject()`, so it must run in an injection context: a field initializer, a constructor, a `useFactory`, or a function Angular invokes itself (a guard, resolver or interceptor). A **click handler is not one** — calling `signOut()` from one throws `NG0203`, so capture an `Injector` and go through `runInInjectionContext`. Pass `{ revokeTokens: false }` to drop the local credential without revoking at the authorization server:
 
 ```typescript
 export class HeaderComponent {
@@ -656,14 +652,14 @@ Jest should transform listed dependencies, because `@okta/okta-angular` version 
 
 ### Testing with `@okta/okta-angular/client-js`
 
-The three client-js packages are **ESM-only** — `"type": "module"`, with no `require` condition in their `exports` map — so a spec that reaches them through jest's CJS resolver throws `ERR_REQUIRE_ESM`. Two settings are needed, and the first is easy to get wrong:
+The three client-js packages are **ESM-only**, so a spec that reaches them through jest's CJS resolver throws `ERR_REQUIRE_ESM`. Two settings are needed:
 
 ```js
 export default {
   preset: 'jest-preset-angular',
 
-  // EXTEND the preset's pattern, don't replace it. Dropping `.*\.mjs$` or the Angular locales
-  // alternative stops those being transformed and breaks every suite in the project.
+  // Extend the preset's pattern rather than replacing it; dropping an upstream alternative
+  // stops those files being transformed and breaks every suite.
   transformIgnorePatterns: [
     'node_modules/(?!(.*\\.mjs$|@angular/common/locales/.*\\.js$|@okta/(auth-foundation|oauth2-flows|spa-platform)/))'
   ],

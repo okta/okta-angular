@@ -16,10 +16,9 @@ Both entry points can demand an assurance level per route, but they are configur
 |---|---|---|
 | Route data | `data: { okta: { acrValues } }` | `data: { clientJs: { params: { acrValues } } }` |
 | Also supports `scopes` | no | yes |
-| `acr` claim verified | yes, inside `isAuthenticated()` | yes, by the SDK's credential selection |
-| On a mismatch | falls through to a fresh sign-in with the right params | same — the SDK requests a new token |
+| On a mismatch | falls through to a fresh sign-in with the right params | same |
 
-`maxAge` is passed through to the authorization server on the `client-js` path but is not verified; verifying it requires a clock-skew policy the library will not pick for you.
+`maxAge` is passed through to the authorization server on the `client-js` path but is not verified.
 
 ## To version 8.x
 
