@@ -12,13 +12,11 @@
 
 export { provideClientJsAuth } from './provide-client-js-auth';
 export { tokenGuard, loginCallbackGuard } from './client-js.guard';
-export { oktaFetch } from './client-js.fetch';
 export { signOut } from './client-js.sign-out';
 export type { SignOutOptions } from './client-js.sign-out';
 export {
   CLIENT_JS_CONFIG,
   CLIENT_JS_ORCHESTRATOR,
-  CLIENT_JS_FETCH_CLIENT,
   CLIENT_JS_SIGN_OUT_FLOW,
 } from './models/client-js.config';
 export type { ClientJsAuthConfig, ClientJsRouteData } from './models/client-js.config';

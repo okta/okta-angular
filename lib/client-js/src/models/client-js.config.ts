@@ -12,28 +12,18 @@
 
 import { InjectionToken } from '@angular/core';
 import type { GuardResult } from '@angular/router';
-import type { AuthorizationCodeFlowOrchestrator, SessionLogoutFlow } from '@okta/spa-platform';
-// Typed against the `@okta/auth-foundation` base class rather than `@okta/spa-platform`'s subclass:
-// the subclass declares a `protected` member, which makes it nominally distinct, so a plain
-// `FetchClient` built straight from `@okta/auth-foundation` would not be assignable to it. The base
-// type accepts both, and `fetch()` is declared on it.
-import type { FetchClient, TokenOrchestrator } from '@okta/auth-foundation';
+import type { AuthorizationCodeFlowOrchestrator, SessionLogoutFlow } from '@okta/spa-platform/flows';
+import type { TokenOrchestrator } from '@okta/auth-foundation';
 
 export interface ClientJsAuthConfig {
   /**
    * The orchestrator every other piece of this entry point derives from. It resolves a stored
    * credential, refreshes it when needed, or triggers a full redirect to Okta when it can't.
-   */
-  orchestrator: AuthorizationCodeFlowOrchestrator;
-
-  /**
-   * Client used by `oktaFetch`. Defaults to `new FetchClient(orchestrator)`.
    *
-   * Pass your own only when you need non-default `APIClient` configuration (`dpop`, `fetchImpl`) -
-   * and construct it from the *same* `orchestrator` you pass above, or the credential written by
+   * Build any `FetchClient` of your own from the *same* instance, or the credential written by
    * `loginCallbackGuard` won't be the one your requests read back.
    */
-  fetchClient?: FetchClient;
+  orchestrator: AuthorizationCodeFlowOrchestrator;
 
   /**
    * Required by `signOut()`. Without it, `signOut()` throws.
@@ -68,6 +58,5 @@ export interface ClientJsRouteData {
 }
 
 export const CLIENT_JS_ORCHESTRATOR = new InjectionToken<AuthorizationCodeFlowOrchestrator>('okta.client-js.orchestrator');
-export const CLIENT_JS_FETCH_CLIENT = new InjectionToken<FetchClient>('okta.client-js.fetch-client');
 export const CLIENT_JS_SIGN_OUT_FLOW = new InjectionToken<SessionLogoutFlow | undefined>('okta.client-js.sign-out-flow');
 export const CLIENT_JS_CONFIG = new InjectionToken<ClientJsAuthConfig>('okta.client-js.config');

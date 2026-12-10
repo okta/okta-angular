@@ -476,7 +476,7 @@ const oktaConfig = {
 
 `@okta/okta-angular/client-js` is a small set of Angular router adapters for [`@okta/okta-client-javascript`](https://github.com/okta/okta-client-javascript) (published as the `@okta/auth-foundation`, `@okta/oauth2-flows`, and `@okta/spa-platform` packages), offered as an alternative to the `@okta/okta-auth-js`-based API this library has always shipped.
 
-The two SDKs model authentication differently. `@okta/okta-auth-js` keeps a persistent `AuthState` that you subscribe to via `OktaAuthStateService`, and `OktaCallbackComponent`/the `okta.guard.ts` guards read from that state. `@okta/okta-client-javascript` has no such object: `AuthorizationCodeFlowOrchestrator.getToken()` and `FetchClient.fetch()` each resolve, refresh, or redirect on demand at the moment a token is actually needed, and there's nothing to subscribe to. The adapters below wrap that request-time model in Angular's native functional router primitives (`CanActivateFn` and a plain `fetch` helper), wired into Angular's dependency injector the same way `provideOktaAuth`/`OKTA_AUTH` wire up the `okta-auth-js` path above — you register your already-constructed `orchestrator` once via `provideClientJsAuth`, and the exported helpers `inject()` it, rather than being built by factory functions you have to thread instances through yourself.
+Unlike `@okta/okta-auth-js`, which keeps a persistent `AuthState` you subscribe to, `@okta/okta-client-javascript` resolves, refreshes or redirects on demand at the moment a token is needed. The adapters below expose that through Angular's functional primitives (`CanActivateFn` and `HttpInterceptorFn`): register your orchestrator once with `provideClientJsAuth`, and the exported helpers `inject()` it.
 
 ### Installation
 
@@ -493,7 +493,7 @@ Construct your flow and orchestrator once, and register them with `provideClient
 ```typescript
 // app.config.ts
 import { ApplicationConfig } from '@angular/core';
-import { AuthorizationCodeFlow, AuthorizationCodeFlowOrchestrator } from '@okta/spa-platform';
+import { AuthorizationCodeFlow, AuthorizationCodeFlowOrchestrator } from '@okta/spa-platform/flows';
 import { provideClientJsAuth } from '@okta/okta-angular/client-js';
 
 const flow = new AuthorizationCodeFlow({
@@ -516,9 +516,9 @@ export const appConfig: ApplicationConfig = {
 };
 ```
 
-`emitBeforeRedirect: false` is not a tuning knob — it is required unless you register a listener. It defaults to `true`, and when true `AuthorizationCodeFlowOrchestrator.requestToken()` emits a `login_prompt_required` event and then awaits a promise that only that event payload's `done()` callback resolves. The SDK's event emitter is a no-op when nothing is listening, so with the default and no listener the promise never settles: `getToken()` never resolves, `tokenGuard` never returns, and the navigation stalls with no error and no redirect to Okta.
+`emitBeforeRedirect: false` is required unless you register a `login_prompt_required` listener. It defaults to `true`, and the SDK then waits for that listener to call `done()` before redirecting — with no listener, the navigation stalls with no error and no redirect to Okta.
 
-Keep the default only if you register a listener, which is the hook to use when you want to run something — a confirmation prompt, analytics — immediately before the redirect. The redirect happens when you call `done()`:
+Keep the default when you want to run something immediately before the redirect, such as a confirmation prompt. The redirect happens when you call `done()`:
 
 ```typescript
 orchestrator.on('login_prompt_required', ({ done }) => {
@@ -527,33 +527,40 @@ orchestrator.on('login_prompt_required', ({ done }) => {
 });
 ```
 
-`fetchClient` is optional: when you leave it out, `provideClientJsAuth` builds `new FetchClient(orchestrator)` for you. Pass your own only if you need to configure it — e.g. `provideClientJsAuth({ orchestrator, fetchClient: new FetchClient(orchestrator) })`.
-
-Then use the exported `tokenGuard`, `loginCallbackGuard`, and `oktaFetch` directly in your route config — no factories, no manual wiring of instances:
+Then use `tokenGuard` and `loginCallbackGuard` directly in your route config:
 
 ```typescript
 // app.routes.ts
 import { Routes } from '@angular/router';
-import { tokenGuard, loginCallbackGuard, oktaFetch } from '@okta/okta-angular/client-js';
+import { tokenGuard, loginCallbackGuard } from '@okta/okta-angular/client-js';
 
 export const routes: Routes = [
   { path: 'login/callback', canActivate: [loginCallbackGuard], children: [] },
   {
     path: 'protected',
     canActivate: [tokenGuard],
-    resolve: { messages: () => oktaFetch('/api/messages').then((res) => res.json()) },
     component: ProtectedComponent,
   },
 ];
 ```
 
-The callback route needs no component of its own — `loginCallbackGuard` redirects before anything renders. Give it an empty `children: []` (or any placeholder component you like) to satisfy the router's requirement that a route do *something*.
+Keep the callback route a sibling of your protected routes, not a child of one — a `tokenGuard` on a parent route runs first and redirects to Okta before the code can be redeemed.
+
+The callback route needs no component: `loginCallbackGuard` redirects before anything renders. `children: []` satisfies the router's requirement that a route do something.
 
 #### `tokenGuard`
 
-`tokenGuard` is a `CanActivateFn`. Because its body only reads `route.data` and calls `orchestrator.getToken()`, it also works unchanged as a `canActivateChild` or `canMatch` guard. Note that `canMatch` is not a drop-in swap for `canActivate` in behaviour: a rejected `canMatch` makes the router skip the route and keep matching (falling through to a later route or a wildcard), whereas a rejected `canActivate` aborts the navigation. Since `getToken()` redirects to sign-in rather than resolving falsy in the common case, the difference rarely shows up — but pick the hook for the routing semantics you want, not because the two are interchangeable.
+`tokenGuard` is typed `CanActivateFn & CanActivateChildFn & CanMatchFn`, so it works in all three positions. A rejected `canMatch` makes the router skip the route and keep matching; a rejected `canActivate` aborts the navigation. Pick the one whose routing semantics you want.
 
-To pass per-route [`TokenOrchestrator.AuthorizeParams`](https://github.com/okta/okta-client-javascript) (e.g. extra scopes), set them on the route's `data`, the same way the existing `okta-auth-js` guards read `route.data['okta']['acrValues']`:
+The guard records the route being navigated to, so signing in from a link click returns the user to that route rather than the one they left.
+
+With `avoidPrompting: true` the guard **rejects** rather than returning `false`, so a blocked navigation arrives as a router `NavigationError`. Handle it with `withNavigationErrorHandler()`, `Router.events` or a global `ErrorHandler`, or the user is left on the page they started from with no feedback:
+
+```typescript
+provideRouter(routes, withNavigationErrorHandler(() => inject(Router).parseUrl('/signed-out')))
+```
+
+To pass per-route [`TokenOrchestrator.AuthorizeParams`](https://github.com/okta/okta-client-javascript) (e.g. extra scopes), set them on the route's `data`:
 
 ```typescript
 { path: 'admin', canActivate: [tokenGuard], data: { clientJs: { params: { scopes: ['openid', 'admin'] } } } }
@@ -561,11 +568,15 @@ To pass per-route [`TokenOrchestrator.AuthorizeParams`](https://github.com/okta/
 
 The `data` shape is exported as `ClientJsRouteData` if you want to type your route definitions against it.
 
+These params are a **request**. The SDK selects a stored credential that satisfies them and requests a new token when none does, but the authorization server may still issue a token that does not honor them — [RFC 6749 §3.3](https://www.rfc-editor.org/rfc/rfc6749#section-3.3) lets it ignore part of a scope request. `maxAge` is passed through unverified.
+
+> :warning: **Guards are a UX affordance, not a security boundary.** Always verify permissions, scopes and claims on the resource server — see [`@okta/jwt-verifier`](https://github.com/okta/okta-jwt-verifier-js) for validating an access token server-side.
+
 #### `loginCallbackGuard`
 
-`loginCallbackGuard` replaces `OktaCallbackComponent` for this SDK: it resumes the flow from the current URL and returns a [`RedirectCommand`](https://angular.dev/api/router/RedirectCommand) pointing at the original pre-login URL. The `originalUri` recorded when the flow started is treated as untrusted input — anything that isn't a same-origin URL collapses to `/` rather than being followed.
+`loginCallbackGuard` handles the redirect back from Okta: it redeems the authorization code and returns a [`RedirectCommand`](https://angular.dev/api/router/RedirectCommand) to the pre-login URL. That URL is treated as untrusted input — anything not same-origin collapses to `/`. Because the redirect resolves within the same navigation, the callback URL never enters history and its code cannot be replayed by pressing back.
 
-`orchestrator.resumeFlow()` **throws** when the authorization server returns an error (`access_denied`, an expired or replayed `state`, a user closing the Okta-hosted form, etc.). By default the guard lets that rejection propagate, which surfaces as a failed navigation — the browser stays on the callback URL and your `ErrorHandler` sees the error. To handle it in-app, pass `onLoginCallbackError`; whatever it returns becomes the guard's result:
+It **throws** when the authorization server returns an error (`access_denied`, an expired or replayed `state`, a user closing the Okta-hosted form). By default that surfaces as a failed navigation, leaving the browser on the callback URL with nothing rendered. Pass `onLoginCallbackError` to handle it in-app; whatever it returns becomes the guard's result:
 
 ```typescript
 provideClientJsAuth({
@@ -584,7 +595,7 @@ provideClientJsAuth({
 `signOut()` clears the stored credential and performs RP-initiated logout at Okta. It needs a `SessionLogoutFlow`, which you pass as `signOutFlow`:
 
 ```typescript
-import { SessionLogoutFlow } from '@okta/spa-platform';
+import { SessionLogoutFlow } from '@okta/spa-platform/flows';
 
 provideClientJsAuth({
   orchestrator,
@@ -597,7 +608,7 @@ provideClientJsAuth({
 });
 ```
 
-Call it from an injection context; pass `{ revokeTokens: false }` to drop the local credential without revoking at the authorization server:
+`signOut()` calls `inject()`, so it must run in an injection context: a field initializer, a constructor, a `useFactory`, or a function Angular invokes itself (a guard, resolver or interceptor). A **click handler is not one** — calling `signOut()` from one throws `NG0203`, so capture an `Injector` and go through `runInInjectionContext`. Pass `{ revokeTokens: false }` to drop the local credential without revoking at the authorization server:
 
 ```typescript
 export class HeaderComponent {
@@ -609,15 +620,21 @@ export class HeaderComponent {
 }
 ```
 
-#### Making authenticated requests: `oktaFetch`, not an `HttpInterceptorFn`
+#### Making authenticated requests
 
-`oktaFetch` is a thin wrapper over the registered `FetchClient.fetch()` with the same signature as the global `fetch`. Use it anywhere in an injection context:
+Build a `FetchClient` from the orchestrator you registered. `FetchClient` does considerably more than attach an `Authorization` header — it replays a DPoP nonce challenge, retries once on a 401, handles ACR step-up challenges, and backs off on a 429 — so prefer it over reading a token and setting the header yourself:
 
 ```typescript
-const res = await oktaFetch('/api/messages');
+import { FetchClient } from '@okta/spa-platform';
+import { CLIENT_JS_ORCHESTRATOR } from '@okta/okta-angular/client-js';
+
+const client = new FetchClient(inject(CLIENT_JS_ORCHESTRATOR), { dpop: true });
+const res = await client.fetch('/api/messages');
 ```
 
-This subpath deliberately does **not** ship an `HttpInterceptorFn` for Angular's `HttpClient`. `FetchClient` does considerably more than attach an `Authorization` header: it retries on a DPoP nonce challenge, retries once on a 401, handles ACR step-up challenges, and backs off on a 429. A header-only interceptor would look equivalent and silently drop all of that — most visibly DPoP, where the first request of a session is *expected* to fail with a nonce challenge that must be replayed. If you need `HttpClient` (for its interceptor chain, `HttpContext`, or testing utilities), write the interceptor in your app so the omission is a decision you made rather than one the library made for you, and be aware that DPoP-bound tokens will not work through it.
+Resolving the orchestrator through DI rather than closing over the instance you constructed is what keeps a `TestBed` override of `CLIENT_JS_ORCHESTRATOR` effective — and it is what guarantees the credential the guards write is the one your requests read back.
+
+Note that a request made this way sits outside Angular's HTTP pipeline: it is invisible to `HttpTestingController`, cannot back an `httpResource()`, and runs none of your app's interceptors.
 
 ## Testing
 
@@ -632,6 +649,32 @@ export default {
 }
 ```
 Jest should transform listed dependencies, because `@okta/okta-angular` version 6 uses `.js` extension for exporting files from the package.
+
+### Testing with `@okta/okta-angular/client-js`
+
+The three client-js packages are **ESM-only**, so a spec that reaches them through jest's CJS resolver throws `ERR_REQUIRE_ESM`. Two settings are needed:
+
+```js
+export default {
+  preset: 'jest-preset-angular',
+
+  // Extend the preset's pattern rather than replacing it; dropping an upstream alternative
+  // stops those files being transformed and breaks every suite.
+  transformIgnorePatterns: [
+    'node_modules/(?!(.*\\.mjs$|@angular/common/locales/.*\\.js$|@okta/(auth-foundation|oauth2-flows|spa-platform)/))'
+  ],
+
+  // Their `exports` maps declare only an `import` condition, which jest's CJS resolver cannot
+  // satisfy, so point at the ESM dist files directly.
+  moduleNameMapper: {
+    '^@okta/auth-foundation$': '<rootDir>/node_modules/@okta/auth-foundation/dist/esm/index.js',
+    '^@okta/auth-foundation/(.*)$': '<rootDir>/node_modules/@okta/auth-foundation/dist/esm/$1.js'
+  },
+  ...
+}
+```
+
+Add the same two `moduleNameMapper` entries for `@okta/oauth2-flows` and `@okta/spa-platform` if your specs import from them. If you would rather not run the real SDK in a unit test at all, map a package to a stub module instead — `provideClientJsAuth` only needs an object shaped like the orchestrator, and overriding `CLIENT_JS_ORCHESTRATOR` in `TestBed` replaces it for the guards and `signOut` in one go.
 
 ## Contributing
 

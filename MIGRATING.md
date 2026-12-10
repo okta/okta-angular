@@ -4,6 +4,22 @@
 
 # Migrating
 
+## Moving between the `okta-auth-js` and `client-js` entry points
+
+> :warning: `@okta/okta-angular/client-js` is **beta**. This section covers only behaviour that differs between the two entry points; see the [README](README.md#using-oktaokta-angularclient-js-opt-in-beta) for the API itself.
+
+### Step-up authentication is requested differently
+
+Both entry points can demand an assurance level per route, but they are configured in different namespaces.
+
+| | `okta-auth-js` guards | `client-js` `tokenGuard` |
+|---|---|---|
+| Route data | `data: { okta: { acrValues } }` | `data: { clientJs: { params: { acrValues } } }` |
+| Also supports `scopes` | no | yes |
+| On a mismatch | falls through to a fresh sign-in with the right params | same |
+
+`maxAge` is passed through to the authorization server on the `client-js` path but is not verified.
+
 ## To version 8.x
 
 `@okta/okta-angular` minimum Angular version was updated to v19, and the library now supports functional guards, zoneless, and standalone architecture. Add the `provideOktaAuth()` provider and config to your standalone Angular project's `app.config.ts`:

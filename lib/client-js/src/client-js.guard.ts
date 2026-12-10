@@ -10,61 +10,94 @@
  * See the License for the specific language governing permissions and limitations under the License.
  */
 
-import { inject } from '@angular/core';
-import { ActivatedRouteSnapshot, CanActivateFn, GuardResult, RedirectCommand, Router } from '@angular/router';
+import { inject, Injector, runInInjectionContext } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
+import {
+  ActivatedRouteSnapshot,
+  CanActivateChildFn,
+  CanActivateFn,
+  CanMatchFn,
+  GuardResult,
+  RedirectCommand,
+  Route,
+  Router,
+  RouterStateSnapshot,
+  UrlSegment,
+} from '@angular/router';
 import { CLIENT_JS_CONFIG, CLIENT_JS_ORCHESTRATOR, ClientJsRouteData } from './models/client-js.config';
 import { toRelativeUri } from './to-relative-uri';
 
 /**
  * Functional guard for canActivate/canActivateChild/canMatch.
  *
- * `orchestrator.getToken()` already resolves a matching credential, refreshes it if needed, or
- * performs a full re-authentication redirect if not - if a redirect occurs, the returned promise
- * never resolves because the page navigates away, same as the existing `okta-auth-js`-based
- * guards in this library. The guard only returns `false` (blocking navigation without redirecting)
- * in the default-off `avoidPrompting: true` case, where the orchestrator declines to redirect and
- * returns `null`.
+ * `orchestrator.getToken()` resolves a matching credential, refreshes it if needed, or performs a
+ * full re-authentication redirect. If it redirects, the returned promise never resolves because the
+ * page navigates away. With `avoidPrompting: true` it rejects instead, surfacing as a router
+ * `NavigationError`.
  *
- * Per-route authorize params can be set via route data, mirroring how the `okta-auth-js` guards
- * read `route.data['okta']['acrValues']`:
+ * Per-route authorize params can be set via route data:
  *
  * @example
  * { path: 'admin', canActivate: [tokenGuard], data: { clientJs: { params: { scopes: ['openid', 'admin'] } } } }
+ *
+ * The SDK matches the params against stored credentials itself and requests a new token when none
+ * satisfies them. This is not a substitute for verifying scopes and claims on the resource server.
  */
-export const tokenGuard: CanActivateFn = async (route: ActivatedRouteSnapshot) => {
+export const tokenGuard: CanActivateFn & CanActivateChildFn & CanMatchFn = async (
+  route: ActivatedRouteSnapshot | Route,
+  state: RouterStateSnapshot | UrlSegment[]
+): Promise<GuardResult> => {
   const orchestrator = inject(CLIENT_JS_ORCHESTRATOR);
-  // `?.` is load-bearing despite `ActivatedRouteSnapshot.data` being non-optional: in `canMatch`
-  // position the first argument is a `Route`, whose `data` is optional.
+  const router = inject(Router);
+  // `data` is optional on `Route`, the `canMatch` shape
   const params = (route.data as ClientJsRouteData | undefined)?.clientJs?.params;
-  return !!(await orchestrator.getToken(params));
+
+  const originalUri = targetUrl(state, router);
+  const token = await orchestrator.getToken({ ...params, ...(originalUri && { originalUri }) });
+
+  return !!token;
 };
 
 /**
- * Functional guard for canActivate - the guard-based replacement for `OktaCallbackComponent` for
- * this SDK. Runs on the OAuth redirect-callback route; no rendered component is needed.
+ * The route being navigated to, for the SDK's `getToken({ originalUri })`. `undefined` leaves the
+ * SDK's own default in place.
  *
- * `orchestrator.resumeFlow()` completes the authorization code exchange and stores the resulting
- * credential itself - this guard does no storage of its own, it just redirects once that's done.
- * It's called with no argument so it resolves the code/state query params from the real browser
- * URL (`window.location.href`), rather than from Angular's router-internal, relative
- * `RouterStateSnapshot.url`.
+ * Under the default `urlUpdateStrategy: 'deferred'` the browser URL isn't committed until guards
+ * resolve, so the SDK default - the current `window.location` - would record the page being left.
  *
- * The `context` returned by `orchestrator.resumeFlow()` is whatever `meta` object was passed to
- * `flow.start()` (or the orchestrator's `login_prompt_required` listener) when the flow began -
- * `originalUri` is a convention, not a guarantee, so consumers who pass their own `meta` shape
- * should write their own guard that reads `context` themselves instead of using this one. Because
- * it's external input it goes through the same same-origin reduction the `okta-auth-js` path
- * applies via `toRelativeUrl`; anything off-origin or non-string falls back to `/`.
+ * In `canMatch` position there is no `RouterStateSnapshot`: the second argument holds only the
+ * segments not yet consumed by parent routes, so it can't reconstruct the full URL.
+ * `Router.getCurrentNavigation().extractedUrl` can, and is `null` outside a navigation.
+ */
+function targetUrl(state: RouterStateSnapshot | UrlSegment[], router: Router): string | undefined {
+  if (!Array.isArray(state)) {
+    return state.url;
+  }
+
+  return router.getCurrentNavigation()?.extractedUrl.toString();
+}
+
+/**
+ * Functional guard for canActivate - the guard-based replacement for `OktaCallbackComponent`. Runs
+ * on the OAuth redirect-callback route; no rendered component is needed.
  *
- * `resumeFlow()` throws on an OAuth error response from the authorization server or a `state`
- * mismatch, which is the single most likely thing to fail on this route. Pass
- * {@link ClientJsAuthConfig.onLoginCallbackError} to `provideClientJsAuth` to turn that into a
- * redirect to your own error route; without it the error is rethrown and surfaces as a router
- * `NavigationError`.
+ * `orchestrator.resumeFlow()` completes the authorization code exchange and stores the credential
+ * itself. It's called with no argument so it reads the code/state query params from the real
+ * browser URL rather than Angular's relative `RouterStateSnapshot.url`.
+ *
+ * The returned `context` is whatever `meta` object was passed to `flow.start()`, so `originalUri` is
+ * a convention rather than a guarantee. It is external input, and anything off-origin or non-string
+ * falls back to `/`.
+ *
+ * `resumeFlow()` throws on an OAuth error response or a `state` mismatch. Pass
+ * {@link ClientJsAuthConfig.onLoginCallbackError} to redirect to your own error route; without it
+ * the error surfaces as a router `NavigationError`.
  */
 export const loginCallbackGuard: CanActivateFn = async (): Promise<GuardResult> => {
+  const injector = inject(Injector);
   const orchestrator = inject(CLIENT_JS_ORCHESTRATOR);
   const router = inject(Router);
+  const origin = inject(DOCUMENT).location.origin;
   const { onLoginCallbackError } = inject(CLIENT_JS_CONFIG, { optional: true }) ?? {};
 
   let context: Record<string, unknown>;
@@ -74,8 +107,8 @@ export const loginCallbackGuard: CanActivateFn = async (): Promise<GuardResult> 
     if (!onLoginCallbackError) {
       throw error;
     }
-    return onLoginCallbackError(error);
+    return runInInjectionContext(injector, () => onLoginCallbackError(error));
   }
 
-  return new RedirectCommand(router.parseUrl(toRelativeUri(context?.['originalUri'])));
+  return new RedirectCommand(router.parseUrl(toRelativeUri(context?.['originalUri'], origin)));
 };

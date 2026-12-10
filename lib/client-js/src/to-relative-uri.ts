@@ -13,23 +13,26 @@
 /**
  * Reduces a flow-context `originalUri` to something `Router.parseUrl()` can be handed.
  *
- * `resumeFlow()` resolves to `Record<string, any>` - the `meta` object recorded when the flow
- * started - so `originalUri` is untyped external input. Anything that isn't a string, or that
- * points off-origin (or doesn't parse), collapses to the fallback rather than being turned into a
- * nonsense in-app route.
+ * `originalUri` is untyped external input, so anything that isn't a string, points off-origin, or
+ * doesn't parse collapses to the fallback. That origin check is the point of this function.
+ *
+ * Not `auth-foundation`'s `toRelativeUrl`, nor `Location.normalize()`: the former throws on the
+ * relative input this receives (`new URL(uri)` with no base) and strips any origin without
+ * comparing it, and the latter validates nothing either.
+ *
+ * `origin` is a parameter because this is a pure function, not an injection context - callers pass
+ * `inject(DOCUMENT).location.origin`.
  *
  * @internal
  */
-export function toRelativeUri(uri: unknown, fallback = '/'): string {
+export function toRelativeUri(uri: unknown, origin: string, fallback = '/'): string {
   if (typeof uri !== 'string' || uri === '') {
     return fallback;
   }
 
   try {
-    const url = new URL(uri, window.location.origin);
-    return url.origin === window.location.origin
-      ? `${url.pathname}${url.search}${url.hash}`
-      : fallback;
+    const url = new URL(uri, origin);
+    return url.origin === origin ? `${url.pathname}${url.search}${url.hash}` : fallback;
   } catch {
     return fallback;
   }
