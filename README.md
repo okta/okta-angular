@@ -620,9 +620,60 @@ export class HeaderComponent {
 }
 ```
 
-#### Making authenticated requests
+#### Making authenticated requests, with `oktaAuthInterceptor`
 
-Build a `FetchClient` from the orchestrator you registered. `FetchClient` does considerably more than attach an `Authorization` header — it replays a DPoP nonce challenge, retries once on a 401, handles ACR step-up challenges, and backs off on a 429 — so prefer it over reading a token and setting the header yourself:
+Register `oktaAuthInterceptor` and use `HttpClient` as you normally would. Each matching request goes through a `FetchClient` with Angular's own `next` as its transport, so the full client-js pipeline — DPoP nonce replay, the 401 retry, ACR step-up challenges, 429 backoff — still runs, and Angular keeps doing body parsing, error mapping, XSSI stripping and XSRF protection:
+
+```typescript
+import { provideHttpClient, withInterceptors } from '@angular/common/http';
+import { oktaAuthInterceptor, provideOktaHttpAuth } from '@okta/okta-angular/client-js';
+
+bootstrapApplication(AppComponent, {
+  providers: [
+    provideClientJsAuth({ /* ... */ }),
+    provideOktaHttpAuth({
+      // Required, and there is no default: only requests you name here are authorized.
+      authorizeRequest: (req) => req.url.startsWith('/api/'),
+    }),
+    // Register it last, so your own interceptors run before auth and never observe the token.
+    provideHttpClient(withInterceptors([loggingInterceptor, oktaAuthInterceptor])),
+  ],
+});
+```
+
+`authorizeRequest` is required: an interceptor runs on *every* `HttpClient` request, including asset fetches, and attaching a credential to a third-party URL would leak it. Registering the interceptor without `provideOktaHttpAuth` leaves every request unauthenticated and logs a dev-mode warning.
+
+Override the predicate per request with the `OKTA_AUTHORIZE_REQUEST` context token, and pass per-request authorization params (extra scopes, an ACR value) with `OKTA_AUTH_PARAMS`:
+
+```typescript
+import { HttpContext } from '@angular/common/http';
+import { OKTA_AUTHORIZE_REQUEST, OKTA_AUTH_PARAMS } from '@okta/okta-angular/client-js';
+
+// Authorize a request the predicate would have skipped.
+http.get('/other/thing', { context: new HttpContext().set(OKTA_AUTHORIZE_REQUEST, true) });
+
+// Skip one it would have matched.
+http.get('/api/public', { context: new HttpContext().set(OKTA_AUTHORIZE_REQUEST, false) });
+
+// Ask for a step-up token for this request only.
+http.post('/api/transfer', body, {
+  context: new HttpContext().set(OKTA_AUTH_PARAMS, { acrValues: 'urn:okta:loa:2fa:any' }),
+});
+```
+
+As with route `params`, `OKTA_AUTH_PARAMS` is a request the server may ignore. The resource server enforces it, answering `401`/`403` with a `WWW-Authenticate` challenge that client-js's ACR step-up handling picks up.
+
+Three behaviours are worth knowing before you rely on them:
+
+- **Retries are invisible above the interceptor.** Because client-js's retries happen inside it, an interceptor registered *before* it sees one logical request; one registered *after* it sees each attempt. An interceptor counting 401s will under-report.
+- **`reportProgress` works, and a retry restarts the bar.** Progress events are forwarded as they arrive. If client-js retries, progress runs from zero a second time, since the upload genuinely happens twice. Only the successful attempt's response is delivered.
+- **Failures from client-js itself** — no credential available, a nonce challenge with no nonce — surface as an `HttpErrorResponse` with `status: 0` and the original error on `.error`. A handler branching on `status === 401` will not catch them.
+
+**XSRF protection is preserved regardless of registration order.** `provideHttpClient()` installs its own `xsrfInterceptorFn` ahead of anything passed to `withInterceptors`, and XSSI stripping happens in the HTTP backend below every interceptor. This matters for a resource server that accepts a bearer token *and* has a cookie session, where a request sent outside Angular's pipeline would carry the cookies without the XSRF header.
+
+##### Sending a request without `HttpClient`
+
+If you need a request outside Angular's HTTP pipeline — say with DPoP, which `FetchClient` leaves off by default — build a client from the orchestrator you registered:
 
 ```typescript
 import { FetchClient } from '@okta/spa-platform';
@@ -632,9 +683,7 @@ const client = new FetchClient(inject(CLIENT_JS_ORCHESTRATOR), { dpop: true });
 const res = await client.fetch('/api/messages');
 ```
 
-Resolving the orchestrator through DI rather than closing over the instance you constructed is what keeps a `TestBed` override of `CLIENT_JS_ORCHESTRATOR` effective — and it is what guarantees the credential the guards write is the one your requests read back.
-
-Note that a request made this way sits outside Angular's HTTP pipeline: it is invisible to `HttpTestingController`, cannot back an `httpResource()`, and runs none of your app's interceptors.
+Such a request is invisible to `HttpTestingController`, cannot back an `httpResource()`, and runs none of your app's interceptors, so prefer `oktaAuthInterceptor`.
 
 ## Testing
 
@@ -674,7 +723,9 @@ export default {
 }
 ```
 
-Add the same two `moduleNameMapper` entries for `@okta/oauth2-flows` and `@okta/spa-platform` if your specs import from them. If you would rather not run the real SDK in a unit test at all, map a package to a stub module instead — `provideClientJsAuth` only needs an object shaped like the orchestrator, and overriding `CLIENT_JS_ORCHESTRATOR` in `TestBed` replaces it for the guards and `signOut` in one go.
+Add the same two `moduleNameMapper` entries for `@okta/oauth2-flows` and `@okta/spa-platform` if your specs import from them. To avoid running the real SDK in a unit test, map a package to a stub module instead: overriding `CLIENT_JS_ORCHESTRATOR` in `TestBed` replaces it for the guards, the interceptor and `signOut` at once.
+
+Tests of code behind `oktaAuthInterceptor` need none of this — `HttpTestingController` works normally, since the interceptor keeps the request inside Angular's pipeline.
 
 ## Contributing
 
