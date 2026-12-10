@@ -12,15 +12,28 @@
 
 import { assertInInjectionContext, inject } from '@angular/core';
 import { DOCUMENT } from '@angular/common';
+import type { TokenOrchestrator } from '@okta/auth-foundation';
+import type { Credential } from '@okta/spa-platform/flows';
 import { CLIENT_JS_ORCHESTRATOR, CLIENT_JS_SIGN_OUT_FLOW } from './models/client-js.config';
 
-export interface SignOutOptions {
+/**
+ * Options for {@link signOut}. Beyond `revokeTokens` and `credential`, any
+ * {@link AuthFoundation!TokenOrchestrator.AuthorizeParams | AuthorizeParams} are forwarded to
+ * `selectCredential` to choose which credential to sign out.
+ */
+export interface SignOutOptions extends TokenOrchestrator.AuthorizeParams {
   /**
    * Revoke the tokens at the authorization server before redirecting to Okta's logout endpoint.
    * Defaults to `true`, matching `okta-auth-js`'s `signOut()`. When `false` the credential is only
    * dropped from local storage.
    */
   revokeTokens?: boolean;
+
+  /**
+   * The credential to sign out, skipping credential selection. Pass it when the app already holds
+   * the credential, or when storage holds several and the choice is not expressible as params.
+   */
+  credential?: Credential;
 }
 
 /**
@@ -37,6 +50,13 @@ export interface SignOutOptions {
  * The raw `id_token` has to be read *before* the credential is dropped, since
  * `SessionLogoutFlow.start()` needs it to build the `end_session_endpoint` request.
  *
+ * With several credentials in storage, selection returns the first match. Narrow it with authorize
+ * params, or hand over the credential directly:
+ *
+ * @example
+ * signOut({ scopes: ['openid', 'admin'] });   // select by params
+ * signOut({ credential });                     // skip selection
+ *
  * @example
  * export class HeaderComponent {
  *   readonly #injector = inject(Injector);
@@ -45,10 +65,12 @@ export interface SignOutOptions {
  *   }
  * }
  */
-export async function signOut({ revokeTokens = true }: SignOutOptions = {}): Promise<void> {
+export async function signOut(options: SignOutOptions = {}): Promise<void> {
   // Names `signOut` in the NG0203 a misuse raises. Being `async`, this rejects the returned promise
   // rather than throwing synchronously.
   assertInInjectionContext(signOut);
+
+  const { revokeTokens = true, credential: given, ...authParams } = options;
 
   const orchestrator = inject(CLIENT_JS_ORCHESTRATOR);
   const signOutFlow = inject(CLIENT_JS_SIGN_OUT_FLOW, { optional: true });
@@ -61,7 +83,7 @@ export async function signOut({ revokeTokens = true }: SignOutOptions = {}): Pro
     );
   }
 
-  const credential = await orchestrator.selectCredential({});
+  const credential = given ?? (await orchestrator.selectCredential(authParams));
 
   // Read the raw id_token before clearing the credential - it's required to build the logout URL.
   const idToken = credential?.token.idToken?.rawValue;

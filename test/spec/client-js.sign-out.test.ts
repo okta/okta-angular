@@ -118,6 +118,59 @@ describe('signOut', () => {
     expect(assign).not.toHaveBeenCalled();
   });
 
+  describe('choosing which credential to sign out', () => {
+    it('selects with no params by default', async () => {
+      const { selectCredential } = setup();
+
+      await run();
+
+      expect(selectCredential).toHaveBeenCalledWith({});
+    });
+
+    // Selection returns the first match, so a multi-token app needs a way to narrow it.
+    it('forwards authorize params to selectCredential, without revokeTokens', async () => {
+      const { selectCredential, revoke } = setup();
+
+      await runWith({ scopes: ['openid', 'admin'], acrValues: 'urn:okta:loa:2fa:any', revokeTokens: false });
+
+      expect(selectCredential).toHaveBeenCalledWith({
+        scopes: ['openid', 'admin'],
+        acrValues: 'urn:okta:loa:2fa:any',
+      });
+      expect(revoke).not.toHaveBeenCalled();
+    });
+
+    it('uses a credential passed in directly and skips selection', async () => {
+      const { selectCredential, start, assign } = setup();
+      const revoke = jest.fn().mockResolvedValue(undefined);
+      const credential = {
+        token: { idToken: { rawValue: 'other.id.token' } },
+        revoke,
+        remove: jest.fn(),
+      } as unknown as NonNullable<Parameters<typeof signOut>[0]>['credential'];
+
+      await runWith({ credential });
+
+      expect(selectCredential).not.toHaveBeenCalled();
+      expect(revoke).toHaveBeenCalledWith('ALL');
+      expect(start).toHaveBeenCalledWith('other.id.token');
+      expect(assign).toHaveBeenCalled();
+    });
+
+    it('does not pass the credential option through to selectCredential', async () => {
+      const { selectCredential } = setup();
+      const credential = {
+        token: { idToken: { rawValue: 'other.id.token' } },
+        revoke: jest.fn().mockResolvedValue(undefined),
+        remove: jest.fn(),
+      } as unknown as NonNullable<Parameters<typeof signOut>[0]>['credential'];
+
+      await runWith({ credential, scopes: ['openid'] });
+
+      expect(selectCredential).not.toHaveBeenCalled();
+    });
+  });
+
   it('throws when no signOutFlow was provided', async () => {
     const { selectCredential, assign } = setup({}, { withSignOutFlow: false });
 
